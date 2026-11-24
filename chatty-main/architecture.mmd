@@ -1,0 +1,110 @@
+flowchart TD
+    %% Styling
+    classDef client fill:#1d4ed8,stroke:#1e3a8a,stroke-width:2px,color:#ffffff;
+    classDef launcher fill:#0f766e,stroke:#115e59,stroke-width:2px,color:#ffffff;
+    classDef api fill:#4338ca,stroke:#312e81,stroke-width:2px,color:#ffffff;
+    classDef ingestion fill:#0369a1,stroke:#0c4a6e,stroke-width:2px,color:#ffffff;
+    classDef storage fill:#047857,stroke:#065f46,stroke-width:2px,color:#ffffff;
+    classDef retrieval fill:#b45309,stroke:#78350f,stroke-width:2px,color:#ffffff;
+    classDef generation fill:#be185d,stroke:#831843,stroke-width:2px,color:#ffffff;
+    classDef verify fill:#6d28d9,stroke:#4c1d95,stroke-width:2px,color:#ffffff;
+
+    subgraph PackagingLifecycle ["Launcher & Process Orchestration (packaging/windows/launcher.py)"]
+        Launcher["Windows Launcher / Setup.exe"]:::launcher
+        PortDetect{"Port Conflict Resolver"}:::launcher
+        LlamaDedicated["Embedded llama-server.exe (:11435)<br/>CPU flags: -c 4096 -t 4 -tb 4 -b 512 -ub 256 --prio 2"]:::launcher
+        OllamaDefault["Existing Ollama (:11434)"]:::launcher
+        FastAPISpawn["FastAPI Server (:8000)<br/>Auto-sets OLLAMA_BASE_URL"]:::launcher
+        BrowserLaunch["Default Browser Launch<br/>http://127.0.0.1:8000"]:::launcher
+
+        Launcher --> PortDetect
+        PortDetect -->|"Port 11434 Busy (Ollama)"| LlamaDedicated
+        PortDetect -->|"Port 11434 Free"| LlamaDedicated
+        PortDetect -->|"Target Port Set"| FastAPISpawn
+        FastAPISpawn --> BrowserLaunch
+    end
+
+    subgraph ClientLayer ["Client Presentation Layer (127.0.0.1 Loopback)"]
+        Browser["User Browser"]:::client
+        UI["React 19 / Vite SPA (app/frontend/dist)"]:::client
+        StreamlitFallback["Legacy Streamlit UI (app/ui/)"]:::client
+        BrowserLaunch -.-> Browser
+        Browser <-->|"HTTP / REST"| UI
+        Browser <-->|"Optional Fallback"| StreamlitFallback
+    end
+
+    subgraph GatewayLayer ["FastAPI Gateway & Security Gateway (app/main.py)"]
+        API["FastAPI Backend (:8000)"]:::api
+        Health["GET /health (Ollama/llama-server + Chroma + SQLite + OCR + ONNX BGE)"]:::api
+        CORS["Strict Loopback CORS (127.0.0.1)"]:::api
+        StaticServe["Static SPA File Server (/ -> app/frontend/dist)"]:::api
+        API --- Health
+        API --- CORS
+        API --- StaticServe
+    end
+
+    UI <-->|"REST JSON (600s timeout, HTTP 503 on outage)"| API
+
+    subgraph IngestionPipeline ["Async Document Ingestion (app/services/job_queue.py)"]
+        Sec["security.py: Executable Check, Magic Bytes, Zip-Bomb & Path Sanitization"]:::ingestion
+        Extractor["extractor.py: 26 Formats (PyMuPDF, Office, defusedxml, Tesseract OCR)"]:::ingestion
+        Classifier["classify.py: Content- & Layout-Only Classifier (Zero Filename Bias)"]:::ingestion
+        Chunker["chunker.py: Structure-Aware Chunking (1200 chars / 180 overlap)"]:::ingestion
+        Sec --> Extractor --> Classifier --> Chunker
+    end
+
+    API -->|"POST /documents/upload"| Sec
+
+    subgraph StorageLayer ["Durable Local Storage & Exact Cache (data/)"]
+        Chroma["ChromaDB (HNSW Cosine, Telemetry Disabled)"]:::storage
+        FTS5["SQLite FTS5 (BM25 Lexical Full-Text Index, WAL Mode)"]:::storage
+        SQLiteMeta["SQLite documents.sqlite3 (Metadata, Jobs, Sessions, Exact Cache)"]:::storage
+    end
+
+    Chunker -->|"ONNX INT8 Embeddings (bge-small-en-v1.5)"| Chroma
+    Chunker -->|"Tokenized Chunks"| FTS5
+    Chunker -->|"Provenance & Block Hierarchy"| SQLiteMeta
+
+    subgraph RetrievalLayer ["Zero-PyTorch ONNX Hybrid Retrieval & Pre-Gates"]
+        Scope["Document Scope Lock (collection / selected / compare)"]:::retrieval
+        QueryRoute{"Query Understanding Routing"}:::retrieval
+        LLMQuery["query_understanding.py (Qwen 2.5 3B JSON)"]:::retrieval
+        FastRuleQuery["Rule-Based Planner & Vocabulary Corrector<br/>(LLM_QUERY_UNDERSTANDING_ENABLED=false)"]:::retrieval
+        Dense["Dense ChromaDB Vector Search (Cosine >= 0.25)"]:::retrieval
+        Lexical["SQLite FTS5 BM25 Search (OR + Phrase + Rare)"]:::retrieval
+        RRF["Reciprocal Rank Fusion (RRF k=60)"]:::retrieval
+        BGERerank["Mandatory ONNX INT8 Cross-Encoder<br/>(BAAI/bge-reranker-base-int8)"]:::retrieval
+        SuffCheck{"assess_evidence_sufficiency()"}:::retrieval
+        EvidenceSelect["evidence_selector.py: Budget Context Selection<br/>(MAX_CONTEXT_CHARS=5000)"]:::retrieval
+
+        Scope --> QueryRoute
+        QueryRoute -->|"Enabled"| LLMQuery
+        QueryRoute -->|"Fast CPU Mode"| FastRuleQuery
+        LLMQuery --> Dense & Lexical
+        FastRuleQuery --> Dense & Lexical
+        Dense --> RRF
+        Lexical --> RRF
+        RRF --> BGERerank --> SuffCheck
+        SuffCheck -->|"Sufficient / Qualified"| EvidenceSelect
+    end
+
+    API -->|"POST /chat"| Scope
+    Chroma -.-> Dense
+    FTS5 -.-> Lexical
+
+    subgraph GenerationLayer ["Low-Latency CPU Generation & Grounded Guardrails (< 30s Target)"]
+        Slot["_MODEL_SLOT = BoundedSemaphore(1) (:11434 or :11435)"]:::generation
+        Gen["Qwen 2.5 3B Q3_K_S GGUF Inference<br/>(ANSWER_MAX_TOKENS=256, 4 CPU threads)"]:::generation
+        DetAlign["Deterministic Citation Alignment<br/>(_cite_generated_answer in 0.001s, Zero LLM loops)"]:::verify
+        NumericGuard["Numeric Claim Validator (validate_numeric_claims)<br/>Strips (Page N) + Exact Evidence Extraction Fallback"]:::verify
+        AbstainGate["Fast Clean Abstention Gate<br/>(_has_unmatched_question_anchor + _denies_question_topic)"]:::verify
+        OCRNorm["Financial & Typo Normalizer (e.g. milion -> million)"]:::verify
+        Compare["comparison.py: §6.11 Currency/Period Normalization & Tables"]:::verify
+
+        EvidenceSelect --> Slot --> Gen --> DetAlign --> NumericGuard --> AbstainGate --> OCRNorm --> Compare
+    end
+
+    SuffCheck -->|"Insufficient / Irrelevant"| CleanAbstainOutput["Clean Abstention Output<br/>'No relevant information was found in the uploaded documents.'"]:::verify
+    AbstainGate -->|"Missing Information"| CleanAbstainOutput
+    CleanAbstainOutput --> API
+    Compare -->|"Verified Grounded Answer with [1]..[N]"| API

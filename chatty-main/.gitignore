@@ -1,0 +1,31 @@
+# Local secrets and runtime configuration
+.env
+.venv/
+data/
+bin/
+models/
+# Python generated files
+__pycache__/
+*.py[cod]
+.pytest_cache/
+node_modules/
+# Durable runtime data is user-owned; keep folder placeholders in source control.
+data/uploads/*
+!data/uploads/.gitkeep
+data/extracted/*
+!data/extracted/.gitkeep
+data/chroma_db/*
+!data/chroma_db/.gitkeep
+data/metadata/*
+!data/metadata/.gitkeep
+data/logs/*
+!data/logs/.gitkeep
+data/jobs/*
+!data/jobs/.gitkeep
+offline/*
+# Local backups and machine-specific evaluation output must never be committed.
+backup_*/
+evaluation/live_results/
+evaluation/local_corpus_audit.json
+evaluation/baseline_test_results.json
+evaluation/implementation_test_results.json
