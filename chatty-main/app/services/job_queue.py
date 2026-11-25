@@ -122,7 +122,7 @@ def _run(job_id):
 def start_queue():
     global _executor
     if _executor is None:
-        _executor = ThreadPoolExecutor(max_workers=max(1, min(settings.ingestion_workers, 2)), thread_name_prefix="doc-ingest")
+        _executor = ThreadPoolExecutor(max_workers=max(1, int(settings.ingestion_workers)), thread_name_prefix="doc-ingest")
         # A previous process may have died mid-ingestion. Requeue those jobs
         # before listing recoverable work so they are not stuck at 'processing'.
         db.reset_processing_jobs()
@@ -137,5 +137,5 @@ def submit(job_id):
 def shutdown_queue():
     global _executor
     if _executor is not None:
-        _executor.shutdown(wait=False, cancel_futures=False)
+        _executor.shutdown(wait=True, cancel_futures=False)
         _executor = None

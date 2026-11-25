@@ -245,7 +245,7 @@ def rerank(query: str, hits: list[dict], limit: int | None = None) -> list[dict]
     # Bounded candidate pool for local cross-encoder: evidence selector selects at most
     # top_k (typically <= 5) chunks. Reranking top 20 candidates captures the relevant pool
     # and keeps ONNX cross-encoder execution fast (~0.05s).
-    pool_size = min(len(ranked), max(16, (limit * 3) if limit else 20))
+    pool_size = min(len(ranked), max(12, (limit * 3) if limit else 16))
     to_rerank = ranked[:pool_size]
     tail = ranked[pool_size:]
 

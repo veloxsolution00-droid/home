@@ -94,8 +94,25 @@ def reconcile():
         elif actual or expected or (
             doc.get("processing_status") == "indexed" and doc.get("indexing_status") == "complete"
         ):
-            # Remove partial vectors/FTS so incomplete documents cannot appear
-            # searchable. Keep original + registry for a controlled retry.
+            # Never wipe an already-indexed document's chunks/records automatically if Chroma
+            # temporarily reports 0 vectors (e.g., transient mount/path/collection mismatch).
+            if (
+                actual == 0
+                and expected > 0
+                and doc.get("processing_status") == "indexed"
+                and doc.get("indexing_status") == "complete"
+            ):
+                message = (f"Vector index missing for indexed document: {doc['filename']} "
+                           f"expected {expected} chunks, found 0")
+                db.update_document(document_id, processing_status="recovery_required",
+                                   indexing_status="recovery_required", processing_error=message,
+                                   updated_at=now())
+                events.append(message)
+                db.log_recovery_event("warning", "missing_vectors", message, document_id)
+                continue
+
+            # Remove partial vectors/FTS from incomplete/interrupted ingestion so incomplete
+            # documents cannot appear searchable. Keep original + registry for retry.
             store.delete(document_id)
             message = (f"Incomplete index reset: {doc['filename']} expected {expected} "
                        f"chunks, found {actual}")
@@ -176,9 +193,6 @@ def remove(document_id):
 
 def get_job(job_id): return db.get_job(job_id)
 def list_jobs(owner_id="local"): return db.list_jobs(owner_id)
-def submit_ingestion_job(job_id, filename, document_id, staged_path, size_bytes):
-    db.create_job({"job_id":job_id,"owner_id":LOCAL_OWNER_ID,"filename":filename,"staged_path":staged_path,
-                   "size_bytes":size_bytes,"status":"queued","created_at":now(),"updated_at":now(),"document_id":document_id})
 
 def cancel_job(job_id):
     """Cancel queued work or request a cooperative stop from an active worker."""

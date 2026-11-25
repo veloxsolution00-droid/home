@@ -1,6 +1,7 @@
 # PyInstaller spec for RND2.exe (--onedir, lean English ONNX + llama-server build)
 # Build via: pyinstaller --clean --noconfirm packaging/windows/rnd2.spec
 from pathlib import Path
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 block_cipher = None
 ROOT = Path(SPECPATH).resolve().parents[1]
@@ -8,7 +9,7 @@ ROOT = Path(SPECPATH).resolve().parents[1]
 datas = [
     (str(ROOT / "app" / "frontend" / "dist"), "app/frontend/dist"),
     (str(ROOT / "packaging" / "windows" / "env.exe.template"), "."),
-]
+] + collect_data_files("chromadb")
 
 hiddenimports = [
     "uvicorn.logging",
@@ -26,7 +27,7 @@ hiddenimports = [
     "app.retrieval.onnx_reranker",
     "app.retrieval.onnx_embedder",
     "app.question.query_understanding",
-]
+] + collect_submodules("chromadb.migrations")
 
 excludes = [
     "torch",

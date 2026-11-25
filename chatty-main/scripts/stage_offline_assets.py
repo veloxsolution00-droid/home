@@ -5,6 +5,7 @@ Downloads and stages:
   3. models/reranker/bge-reranker-base-int8 (model_quantized.onnx + tokenizer.json)
   4. models/llm/qwen2.5-3b-instruct-q3_k_s.gguf
 """
+import hashlib
 import io
 import os
 import shutil
@@ -16,6 +17,23 @@ from pathlib import Path
 from huggingface_hub import hf_hub_download
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+EXPECTED_SHA256 = {
+    "bin/llama-server.exe": "3f174185d1af380f434d674eb7df396a9c6246c7c3ea42379c46cdbf690ad784",
+    "models/llm/qwen2.5-3b-instruct-q3_k_s.gguf": "aeb739c9983dc35a1b6290593ff9c94f2247e8c911177a03497b27f479e8bc0c",
+    "models/embeddings/bge-small-en-v1.5-int8/model_quantized.onnx": "6c9c6101a956d62dfb5e7190c538226c0c5bb9cb27b651234b6df063ee7dbfe4",
+    "models/embeddings/bge-small-en-v1.5-int8/tokenizer.json": "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66",
+    "models/reranker/bge-reranker-base-int8/model_quantized.onnx": "dd98f3e67837d23210a6b7550c08cced4f61845b940ac45be3565840a10f3244",
+    "models/reranker/bge-reranker-base-int8/tokenizer.json": "48564c5c7d3fa64d85d95e65414a542385f88b0f128fd8d4163fd7a57f2be05c",
+}
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 BIN_DIR = REPO_ROOT / "bin"
 MODELS_DIR = REPO_ROOT / "models"
@@ -116,11 +134,18 @@ def verify():
     ]
     all_ok = True
     for c in checks:
+        rel = c.relative_to(REPO_ROOT).as_posix()
         if c.exists() and c.stat().st_size > 0:
             sz_mb = c.stat().st_size / (1024 * 1024)
-            report(f"  OK: {c.relative_to(REPO_ROOT)} ({sz_mb:.2f} MB)")
+            actual_hash = _sha256_file(c)
+            expected_hash = EXPECTED_SHA256.get(rel)
+            if expected_hash and actual_hash != expected_hash:
+                report(f"  FAILED: {rel} SHA-256 mismatch (got {actual_hash[:12]}, expected {expected_hash[:12]})!")
+                all_ok = False
+            else:
+                report(f"  OK: {rel} ({sz_mb:.2f} MB, sha256={actual_hash[:12]})")
         else:
-            report(f"  FAILED: {c.relative_to(REPO_ROOT)} is missing or empty!")
+            report(f"  FAILED: {rel} is missing or empty!")
             all_ok = False
     return all_ok
 

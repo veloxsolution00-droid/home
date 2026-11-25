@@ -28,6 +28,10 @@ def _page_key(item):
     return str((item.get("metadata") or {}).get("source_location") or "")
 
 
+def _base_page_key(item):
+    return re.sub(r"\s+visual\s+ocr$", "", _page_key(item), flags=re.I).strip().lower()
+
+
 def select_evidence(requirement: str, hits: list[dict], max_chunks: int = 5,
                     max_chars: int = 9000, multi_document: bool | None = None,
                     per_document_min: int = 0) -> dict:
@@ -106,19 +110,33 @@ def select_evidence(requirement: str, hits: list[dict], max_chunks: int = 5,
                 continue
             if len(text) > max_chars or chars + len(text) > max_chars:
                 continue
-            new_terms = (item["_terms"] & required) - covered
-            coverage_gain = len(new_terms) / max(1, len(required))
             redundancy = max(
                 (SequenceMatcher(None, text[:1200].lower(), old.get("text", "")[:1200].lower()).ratio()
                  for old in selected), default=0.0
             )
+            doc = _doc_key(item)
+            base_page = _base_page_key(item)
+            same_page_dup = bool(
+                doc and base_page and redundancy >= 0.55
+                and any(_doc_key(old) == doc and _base_page_key(old) == base_page for old in selected)
+            )
+            if same_page_dup and redundancy >= 0.72 and any(
+                c for c in pool
+                if c is not item
+                and (c.get("id") or ((c.get("metadata") or {}).get("document_id"), c.get("text"))) not in selected_ids
+                and len(c.get("text", "")) <= max_chars and chars + len(c.get("text", "")) <= max_chars
+                and not (_doc_key(c) == doc and _base_page_key(c) == base_page)
+            ):
+                continue
+            new_terms = (item["_terms"] & required) - covered
+            coverage_gain = len(new_terms) / max(1, len(required))
             # Relevance remains dominant; coverage helps select complementary evidence.
-            score = 0.78 * item["_base"] + 0.27 * coverage_gain - 0.20 * redundancy
+            dup_weight = 0.65 if same_page_dup else 0.20
+            score = 0.78 * item["_base"] + 0.27 * coverage_gain - dup_weight * redundancy
             # Document diversity: only for comparison / multi-document questions,
             # and scaled by how relevant the candidate is, so an unrelated chunk
             # is never pulled in merely to tick a document off. This is a soft
             # preference, not a per-document cap.
-            doc = _doc_key(item)
             if multi_document and doc and doc not in covered_docs and max_base > 0:
                 score += 0.40 * (item["_base"] / max_base)
             # Page diversity: a mild nudge to cover distinct pages of a

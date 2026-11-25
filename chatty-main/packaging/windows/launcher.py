@@ -32,19 +32,27 @@ def _port_open(port: int, host: str = BACKEND_HOST) -> bool:
 
 def _is_llama_server(port: int, host: str = BACKEND_HOST) -> bool:
     try:
-        r = requests.get(f"http://{host}:{port}/health", timeout=1.0)
-        return r.status_code == 200 and r.json().get("status") == "ok"
+        r = requests.get(f"http://{host}:{port}/props", timeout=1.0)
+        if r.status_code == 200 and isinstance(r.json(), dict) and "default_generation_settings" in r.json():
+            ctx = r.json().get("default_generation_settings", {}).get("n_ctx", 0)
+            return ctx >= 4096
     except Exception:
-        return False
+        pass
+    return False
 
 
 def _resolve_llm_port() -> int:
     if _is_llama_server(DEFAULT_LLM_PORT):
         return DEFAULT_LLM_PORT
-    if _port_open(DEFAULT_LLM_PORT):
-        print(f"[RND2] Port {DEFAULT_LLM_PORT} is in use by another service (e.g. Ollama). Using dedicated port 11435 for bundled llama-server.")
-        return 11435
-    return DEFAULT_LLM_PORT
+    if not _port_open(DEFAULT_LLM_PORT):
+        return DEFAULT_LLM_PORT
+    for candidate in range(11435, 11450):
+        if _is_llama_server(candidate):
+            return candidate
+        if not _port_open(candidate):
+            print(f"[RND2] Port {DEFAULT_LLM_PORT} is in use. Using dedicated port {candidate} for bundled llama-server.")
+            return candidate
+    return 11435
 
 
 def _find_gguf(root: Path) -> Path | None:
@@ -65,22 +73,34 @@ def _start_llama_server(root: Path, port: int) -> subprocess.Popen | None:
         print(f"[RND2] Local inference server already listening on {BACKEND_HOST}:{port}.")
         return None
 
-    threads = str(os.environ.get("LLM_THREADS") or max(1, (os.cpu_count() or 4) - 1))
+    threads = str(max(1, min(int(os.environ.get("LLM_THREADS") or 2), 2)))
     cmd = [
         str(exe),
         "-m", str(gguf),
         "--host", BACKEND_HOST,
         "--port", str(port),
-        "-c", "2048",
+        "-c", "4096",
         "-t", threads,
         "-tb", threads,
+        "-C", "0x03",
+        "--prio", "0",
         "-b", "512",
-        "-ub", "256",
-        "--prio", "1",
+        "-ub", "512",
+        "-fa", "on",
+        "-cram", "512",
+        "--cache-prompt",
+        "--cache-reuse", "64",
         "-np", "1",
+        "--threads-http", "2",
     ]
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     proc = subprocess.Popen(cmd, cwd=str(root), creationflags=creationflags)
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.kernel32.SetProcessAffinityMask(int(proc._handle), 0x03)
+        except Exception:
+            pass
 
     deadline = time.time() + 45.0
     while time.time() < deadline:
@@ -123,18 +143,26 @@ def main() -> None:
     try:
         from app.main import app as fastapi_app
 
+        backend_port = BACKEND_PORT
+        if _port_open(backend_port):
+            for candidate_port in range(8001, 8010):
+                if not _port_open(candidate_port):
+                    print(f"[RND2] Port {BACKEND_PORT} is already in use; binding web UI to port {candidate_port}.")
+                    backend_port = candidate_port
+                    break
+
         # Open UI shortly after Uvicorn binds
         import threading
         def _open_browser():
             deadline = time.time() + 20.0
             while time.time() < deadline:
-                if _port_open(BACKEND_PORT):
-                    webbrowser.open(f"http://{BACKEND_HOST}:{BACKEND_PORT}")
+                if _port_open(backend_port):
+                    webbrowser.open(f"http://{BACKEND_HOST}:{backend_port}")
                     return
                 time.sleep(0.4)
 
         threading.Thread(target=_open_browser, daemon=True).start()
-        uvicorn.run(fastapi_app, host=BACKEND_HOST, port=BACKEND_PORT, log_level="info")
+        uvicorn.run(fastapi_app, host=BACKEND_HOST, port=backend_port, log_level="info")
     finally:
         _cleanup()
 

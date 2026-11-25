@@ -16,8 +16,27 @@ INTENT_TERMS = {
     # here; bare quantities continue through retrieval as factual questions.
     "calculation": ("calculate", "calculation", "compute", "percentage", "average", "sum of", "multiply", "divide", "subtract"),
     "explanation": ("why", "how does", "how do", "explain", "reason", "mechanism"),
-    "followup": ("what about", "and what about", "how about", "what then", "why is that", "how so", "it", "they", "them", "that"),
+    "followup_phrases": ("what about", "and what about", "how about", "what then", "why is that", "how so"),
+    "followup_pronouns": ("it", "they", "them", "that"),
 }
+
+
+def _contains_term(text: str, term: str) -> bool:
+    needle = (term or "").strip()
+    if not needle:
+        return False
+    return bool(re.search(r"\b" + re.escape(needle) + r"\b", text))
+
+
+def _is_elliptical_followup(text: str) -> bool:
+    if any(_contains_term(text, phrase) for phrase in INTENT_TERMS["followup_phrases"]):
+        return True
+    words = text.split()
+    if len(words) <= 7 and any(_contains_term(text, p) for p in INTENT_TERMS["followup_pronouns"]):
+        if not re.match(r"^(?:who|what|when|where|which)\s+[a-z0-9-]+\s+[a-z0-9-]+", text):
+            return True
+    return False
+
 
 def classify_question(question: str) -> str:
     text = (question or "").strip().lower()
@@ -29,30 +48,33 @@ def classify_question(question: str) -> str:
         return "calculation"
 
     # Comparison check: explicit terms or 'each' across multiple entities
-    if any(term in text for term in INTENT_TERMS["comparison"]):
+    if any(_contains_term(text, term) for term in INTENT_TERMS["comparison"]):
         return "comparison"
     if re.search(r"\beach\b", text) and (" and " in text or " or " in text):
         return "comparison"
 
     # Scenario check
-    if any(term in text for term in INTENT_TERMS["scenario"]):
+    if any(_contains_term(text, term) for term in INTENT_TERMS["scenario"]):
         return "scenario"
 
-    # Calculation terms (without 'how many/much' factual count questions)
+    # Calculation terms (without bare 'how many/much' factual count questions),
+    # while comparative delta prompts ('how much lower/higher/more/less...') do need arithmetic.
+    if re.search(r"\bhow\s+(?:much|many)\s+(?:lower|higher|more|less|greater|smaller|larger|fewer)\b", text):
+        return "calculation"
     if not re.match(r"^\s*how\s+(?:many|much)\b", text):
-        if any(term in text for term in INTENT_TERMS["calculation"]):
+        if any(_contains_term(text, term) for term in INTENT_TERMS["calculation"]):
             return "calculation"
 
     # Summary
-    if any(term in text for term in INTENT_TERMS["summary"]):
+    if any(_contains_term(text, term) for term in INTENT_TERMS["summary"]):
         return "summary"
 
-    # Followup
-    if any(term in text for term in INTENT_TERMS["followup"]):
+    # Followup: match whole phrases/pronouns, never substrings like "it" inside "connectivity"
+    if _is_elliptical_followup(text):
         return "followup"
 
     # Explanation
-    if any(term in text for term in INTENT_TERMS["explanation"]):
+    if any(_contains_term(text, term) for term in INTENT_TERMS["explanation"]):
         return "explanation"
 
     return "factual"

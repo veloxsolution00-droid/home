@@ -154,6 +154,28 @@ def _present(anchor: str, text: str, numbers_only_text: str) -> bool:
     return _contains(anchor, text)
 
 
+_MONTHS_DAYS = {
+    "january", "february", "march", "april", "may", "june", "july", "august",
+    "september", "october", "november", "december", "monday", "tuesday",
+    "wednesday", "thursday", "friday", "saturday", "sunday",
+}
+_CORP_SUFFIX = r"(?:Inc|Corp|Corporation|Ltd|LLC|LLP|Plc|Co|Company|Group|Holdings)\.?"
+
+
+def _missing_named_entities(question: str, lowered_evidence: str) -> list[str]:
+    """Detect explicit company/organization entities named in question that are completely absent."""
+    missing = []
+    # 1. Explicit organization phrases such as 'Apple Inc.' or 'Acme Corp.'
+    for m in re.finditer(rf"\b([A-Z][A-Za-z0-9&'\-]+(?:\s+[A-Z][A-Za-z0-9&'\-]+)*)\s+{_CORP_SUFFIX}(?=\W|$)", question or ""):
+        core_tokens = [
+            _normalise_token(tok) for tok in m.group(1).split()
+            if _normalise_token(tok) not in (_GATE_STOP | _MONTHS_DAYS) and len(tok) > 1
+        ]
+        if core_tokens and not any(_contains(tok, lowered_evidence) for tok in core_tokens):
+            missing.append(m.group(0).strip())
+    return missing
+
+
 def _verdict(state, best_similarity, term_coverage, anchor_coverage, conflicts, reasons) -> dict:
     return {
         "state": state,
@@ -194,10 +216,14 @@ def assess_evidence_sufficiency(question: str, hits: list[dict] | None) -> dict:
     if anchors:
         anchor_coverage = sum(1 for a in anchors if _present(a, lowered, digits_only)) / len(anchors)
 
+    missing_orgs = _missing_named_entities(question or "", lowered)
     conflicts = len(inspect_conflicts(hits).get("potential_conflicts") or [])
 
     reasons: list[str] = []
-    if best_similarity < _RELEVANCE_FLOOR and (term_coverage or 0.0) < _INSUFFICIENT_COVERAGE:
+    if missing_orgs:
+        state = INSUFFICIENT
+        reasons.append(f"named organization entity not present in retrieved evidence: {', '.join(missing_orgs)}")
+    elif best_similarity < _RELEVANCE_FLOOR and (term_coverage or 0.0) < _INSUFFICIENT_COVERAGE:
         state = IRRELEVANT
         reasons.append("best similarity and question-term coverage are both below the usable floor")
     elif (term_coverage is not None and term_coverage < _INSUFFICIENT_COVERAGE

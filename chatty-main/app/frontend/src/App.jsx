@@ -155,7 +155,7 @@ export default function App() {
       const data = await api.get(`/chat/sessions/${encodeURIComponent(id)}`)
       setSessionMessages(prev => ({
         ...prev,
-        [id]: (data.messages || []).map(m => ({ ...m })),
+        [id]: (data.messages || []).map(m => ({ ...m, data: m.data || m })),
       }))
     } catch (e) {
       notify('error', `Could not load conversation: ${e.message}`)

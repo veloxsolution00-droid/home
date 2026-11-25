@@ -74,6 +74,14 @@ export default function ChatMessage({ message, theme = 'light' }) {
                 >
                   {message.content}
                 </ReactMarkdown>
+
+                {(data.comparison_markdown || message.comparison_markdown) && (
+                  <div className="comparison-table-wrapper" style={{ marginTop: '1rem' }}>
+                    <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                      {data.comparison_markdown || message.comparison_markdown}
+                    </ReactMarkdown>
+                  </div>
+                )}
               </div>
 
               {message.error && (

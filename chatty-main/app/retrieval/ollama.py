@@ -302,30 +302,46 @@ def embed_query(text):
 _MODEL_KEEP_ALIVE = "30m"
 
 
-def generate(prompt, num_predict=None, model=None, format=None):
+def generate(prompt, num_predict=None, model=None, format=None, system_prompt=None):
     """Run one completion, capped so a small model cannot ramble on CPU.
 
     ``num_predict`` overrides the configured answer cap for callers that need a
     much shorter reply, such as the one-word verifier verdict. ``model`` selects
     a specific local model so the accuracy-critical verification call can use a
-    stronger model than the one that drafted the answer.
+    stronger model than the one that drafted the answer. ``system_prompt``, when
+    supplied, isolates static instructions from untrusted context/queries and
+    enables KV prompt-prefix reuse in llama-server.
     """
     target_model = model or settings.generation_model
     cap = settings.answer_max_tokens if num_predict is None else num_predict
     ctx_needed = int(settings.model_context_tokens)
-    threads_count = int(getattr(settings, "llm_threads", 0)) or max(1, (os.cpu_count() or 4) - 1)
+    threads_count = max(1, min(int(getattr(settings, "llm_threads", 2) or 2), 2))
+    stop_sequences = ["\nANSWER:", "\nQUESTION:", "</EVIDENCE>", "<EVIDENCE>"]
     options = {
         "temperature": settings.temperature,
         "num_ctx": ctx_needed,
         "num_thread": threads_count,
+        "repeat_penalty": 1.12,
+        "top_k": 40,
+        "top_p": 0.9,
+        "stop": stop_sequences,
     }
     if cap:
         options["num_predict"] = max(1, int(cap))
     if str(getattr(settings, "llm_backend", "ollama") or "ollama").strip().lower() == "llama_cpp":
+        messages = []
+        if system_prompt:
+            messages.append({"role": "system", "content": str(system_prompt)})
+        messages.append({"role": "user", "content": prompt})
         payload = {
             "model": target_model,
-            "messages": [{"role": "user", "content": prompt}],
+            "messages": messages,
             "temperature": settings.temperature,
+            "repeat_penalty": 1.12,
+            "top_k": 40,
+            "top_p": 0.9,
+            "stop": stop_sequences,
+            "cache_prompt": True,
             "stream": False,
         }
         if cap:
@@ -340,17 +356,19 @@ def generate(prompt, num_predict=None, model=None, format=None):
             raise OllamaUnavailableError(f"llama-server returned an empty response for '{target_model}'.")
         return content.strip()
     with _model_slot("generation"):
+        ollama_payload = {
+            "model": target_model,
+            "prompt": prompt,
+            "stream": False,
+            "keep_alive": _MODEL_KEEP_ALIVE,
+            "options": options,
+            **({"system": system_prompt} if system_prompt else {}),
+            **({"format": format} if format else {}),
+        }
         result = _request_model(
             target_model,
             "/api/generate",
-            {
-                "model": target_model,
-                "prompt": prompt,
-                "stream": False,
-                "keep_alive": _MODEL_KEEP_ALIVE,
-                "options": options,
-                **({"format": format} if format else {}),
-            },
+            ollama_payload,
             settings.timeout,
         )
     if "response" not in result:

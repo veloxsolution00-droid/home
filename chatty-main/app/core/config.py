@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 from typing import Any
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -43,7 +44,8 @@ class Settings(BaseSettings):
     embedding_model_path: str = ""
     reranker_backend: str = "sentence_transformers"  # "sentence_transformers" or "onnx"
     ollama_base_url: str = "http://127.0.0.1:11434"
-    llm_threads: int = 3
+    llm_threads: int = 2
+    onnx_threads: int = 2
 
     # Pinned supported generation model. This default used to read "qwen3:8b",
     # which is not the model the application is tuned for and is not installed
@@ -153,7 +155,7 @@ class Settings(BaseSettings):
     max_batch_mb: int = 500
     max_upload_files: int = 50
 
-    ingestion_workers: int = 4
+    ingestion_workers: int = 2
 
     # Local LLM inference should be serialized to avoid
     # memory pressure on limited hardware.
@@ -275,6 +277,22 @@ class Settings(BaseSettings):
 
             else:
                 setattr(self, key, default.resolve())
+
+        if self.embedding_model_path:
+            p = Path(self.embedding_model_path).expanduser()
+            self.embedding_model_path = str(p if p.is_absolute() else (ROOT / p).resolve())
+
+        if self.reranker_model_path:
+            p = Path(self.reranker_model_path).expanduser()
+            self.reranker_model_path = str(p if p.is_absolute() else (ROOT / p).resolve())
+
+        # Reserve half of physical cores (e.g. 2 of 4 on Core i3-8100) for Windows OS
+        self.llm_threads = max(1, min(int(self.llm_threads or 2), 2))
+        self.onnx_threads = max(1, min(int(self.onnx_threads or 2), 2))
+        self.ingestion_workers = max(1, min(int(self.ingestion_workers or 2), 2))
+        thread_str = str(self.onnx_threads)
+        for env_key in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+            os.environ.setdefault(env_key, thread_str)
 
 
 settings = Settings()

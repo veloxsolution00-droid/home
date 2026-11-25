@@ -3,6 +3,7 @@ import logging
 import math
 import time
 import re
+import unicodedata
 import chromadb
 from app.core.config import settings
 from app.storage import database as db
@@ -19,23 +20,13 @@ _LEXICAL_STOP_WORDS = {
 }
 
 def _query_terms(question):
-    return {term for term in re.findall(r"[\w-]+", question.lower(), flags=re.UNICODE)
+    normalized = unicodedata.normalize("NFKC", str(question or "")).lower()
+    return {term for term in re.findall(r"[\w-]+", normalized, flags=re.UNICODE)
             if len(term) > 1 and term not in _LEXICAL_STOP_WORDS}
 
 def _document_terms(text):
-    return set(re.findall(r"[\w-]+", (text or "").lower(), flags=re.UNICODE))
-
-
-def _lexical_similarity(question_terms, text):
-    """Measure exact query-term coverage for names, dates, IDs, and table values.
-
-    Kept for callers that expect an unweighted ratio; the retrieval path uses
-    `_weighted_lexical_similarity` so rare terms outweigh ubiquitous ones.
-    """
-    if not question_terms:
-        return 0.0
-    document_terms = _document_terms(text)
-    return len(set(question_terms) & document_terms) / len(set(question_terms))
+    normalized = unicodedata.normalize("NFKC", str(text or "")).lower()
+    return set(re.findall(r"[\w-]+", normalized, flags=re.UNICODE))
 
 
 def _query_term_stats(question_terms):
@@ -134,6 +125,9 @@ def _rarest_terms(weights, frequencies, maximum=3):
 
 def collection():
     global _client, _collection
+    target_name = settings.collection_name or "document_chunks"
+    if _collection is not None and getattr(_collection, "name", None) != target_name:
+        _collection = None
     if _collection is None:
         # Imported lazily so a minimal test double for the top-level chromadb
         # module (used by unit tests) does not need to provide submodules.
@@ -148,7 +142,7 @@ def collection():
         )
         # Never delete or recreate an existing collection at startup.
         _collection = _client.get_or_create_collection(
-            name=settings.collection_name,
+            name=target_name,
             metadata={"hnsw:space": "cosine"}
         )
     return _collection

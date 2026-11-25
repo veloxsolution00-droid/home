@@ -114,6 +114,9 @@ def validate_file_content(filename: str, header_bytes: bytes) -> tuple[bool, str
     elif suffix in {".txt", ".md", ".csv", ".tsv", ".tab", ".log", ".yaml", ".yml", ".json", ".jsonl", ".ndjson", ".xml", ".html", ".htm", ".eml", ".sql", ".conf", ".ini", ".cfg", ".env", ".rst", ".tex"}:
         # Check for excessive binary null bytes (null byte ratio > 10% indicates binary masquerading as text)
         sample = header_bytes[:1024]
+        # Strip UTF-8 BOM if present (common in Windows text/JSON exports)
+        if sample.startswith(b"\xef\xbb\xbf"):
+            sample = sample[3:]
         null_count = sample.count(b"\x00")
         if null_count > len(sample) * 0.1:
             return False, f"{filename}: file contains excessive binary null bytes; not a valid text document."

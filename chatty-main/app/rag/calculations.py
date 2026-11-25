@@ -78,26 +78,35 @@ def apply_evidence_calculation_plan(plan_text: str, evidence, question: str, sou
         return None
     raw = plan_text.strip()
     raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.I)
+    plan = None
     try:
         plan = json.loads(raw)
     except (ValueError, TypeError):
-        return None
+        match = re.search(r"\{[^{}]*\}", raw, re.S)
+        if match:
+            try:
+                plan = json.loads(match.group(0))
+            except (ValueError, TypeError):
+                plan = None
     if not isinstance(plan, dict) or not isinstance(plan.get("expression"), str):
         return None
-    expression = plan["expression"].strip()
+    expression = re.sub(r"(?<=\d),(?=\d)", "", plan["expression"].strip())
     refs = plan.get("source_refs", [])
     if (not isinstance(refs, list) or not refs
             or any(type(x) is not int or x < 1 or x > min(source_count, len(evidence)) for x in refs)):
         return None
     refs = sorted(set(refs))
     cited_passages = [str(evidence[index - 1].get("text") or "") for index in refs]
-    number_pattern = r"(?<![\w.])-?\d+(?:\.\d+)?"
-    expression_numbers = [float(x) for x in re.findall(number_pattern, expression)]
+    number_pattern = r"(?<![\w.])-?\d[\d,]*(?:\.\d+)?"
+    expression_numbers = [float(x.replace(",", "")) for x in re.findall(number_pattern, expression)]
+    question_numbers = {float(value.replace(",", "")) for value in re.findall(number_pattern, question or "")}
     allow_100 = bool(re.search(r"%|\bpercent(?:age)?\b", question or "", re.I))
     if not expression_numbers:
         return None
     for number in set(expression_numbers):
-        if not any(number in {float(value) for value in re.findall(number_pattern, passage)}
+        if number in question_numbers:
+            continue
+        if not any(number in {float(value.replace(",", "")) for value in re.findall(number_pattern, passage)}
                    for passage in cited_passages):
             if not (allow_100 and number == 100.0):
                 return None

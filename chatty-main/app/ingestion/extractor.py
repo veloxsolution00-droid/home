@@ -3,12 +3,9 @@
 Extraction is deterministic and never downloads models or contacts remote services.
 """
 from __future__ import annotations
-import csv, io, json, logging, re, zipfile, os, hashlib, itertools
+import csv, io, json, logging, re, zipfile, os, hashlib, itertools, unicodedata
 from pathlib import Path
-try:
-    import defusedxml.ElementTree as ElementTree
-except ImportError:
-    from xml.etree import ElementTree
+import defusedxml.ElementTree as ElementTree
 
 from app.core.config import settings
 
@@ -27,6 +24,25 @@ def _block(text: str, location: str, **extra):
 def _clean_cell(value):
     value = re.sub(r"\s+", " ", str(value or "")).strip()
     return re.sub(r"\s+([.,;:!?])", r"\1", value)
+
+
+def _clean_extracted_pdf_text(text: str, is_ocr: bool = False) -> str:
+    """Normalize PDF ligatures, soft-wrapped words, and common OCR numeric typos cleanly."""
+    if not text:
+        return ""
+    value = unicodedata.normalize("NFKC", str(text))
+    value = value.replace("\r\n", "\n").replace("\r", "\n")
+    # Rejoin lowercase words split by soft line-break hyphens (e.g. "opera-\nting")
+    value = re.sub(r"([a-z]{2,})-\n([a-z]{2,})", r"\1\2", value)
+    if is_ocr:
+        value = re.sub(r"\bmilion\b", "million", value, flags=re.I)
+        value = re.sub(r"\bbilion\b", "billion", value, flags=re.I)
+    # Collapse mid-sentence line wraps on non-tabular text while preserving paragraph breaks and bullets
+    if not _looks_tabular(value):
+        value = re.sub(r"(?<=[A-Za-z,;])\n(?=[a-z(])", " ", value)
+    value = re.sub(r"[ \t]+\n", "\n", value)
+    value = re.sub(r"\n{3,}", "\n\n", value)
+    return value.strip()
 
 
 def _looks_tabular(text):
@@ -208,8 +224,14 @@ def _iter_office_visual_text(source, suffix: str, audit: dict | None = None):
                            and not n.endswith("/")]
             chart_names = [n for n in members if n.lower().startswith(chart_prefixes[suffix])
                            and n.lower().endswith(".xml")]
+            max_member_bytes = max(1, int(settings.max_archive_uncompressed_mb)) * 1024 * 1024
             for name in chart_names:
                 try:
+                    info = archive.getinfo(name)
+                    if info.file_size > max_member_bytes:
+                        if audit is not None:
+                            audit["warnings"].append(f"Skipped oversized embedded chart {name}.")
+                        continue
                     root = ElementTree.fromstring(archive.read(name))
                     values = [re.sub(r"\s+", " ", (node.text or "")).strip()
                               for node in root.iter()
@@ -237,6 +259,11 @@ def _iter_office_visual_text(source, suffix: str, audit: dict | None = None):
                     image_names = []
                 for name in image_names:
                     try:
+                        info = archive.getinfo(name)
+                        if info.file_size > max_member_bytes:
+                            if audit is not None:
+                                audit["warnings"].append(f"Skipped oversized embedded image {name}.")
+                            continue
                         payload = archive.read(name)
                         with Image.open(io.BytesIO(payload)) as image:
                             image.load()
@@ -298,6 +325,8 @@ def iter_extract(path: str | Path, content: bytes | None = None, progress_callba
                 )
     if suffix not in SUPPORTED:
         raise ValueError(f"Unsupported file extension: {suffix or '(none)'}")
+    if raw is None and suffix in {".docx", ".pptx", ".xlsx", ".xlsm", ".ods", ".odt"}:
+        _check_archive_limits(path, suffix)
     if suffix == '.pdf':
         import fitz
         with (fitz.open(stream=raw, filetype='pdf') if raw is not None else fitz.open(path)) as doc:
@@ -323,7 +352,7 @@ def iter_extract(path: str | Path, content: bytes | None = None, progress_callba
                         import pytesseract
                         from PIL import Image
                         rect = page.rect
-                        requested_scale = 1.5
+                        requested_scale = 2.0
                         estimated_pixels = max(1.0, rect.width * requested_scale) * max(1.0, rect.height * requested_scale)
                         if estimated_pixels > settings.max_image_pixels:
                             requested_scale *= (settings.max_image_pixels / estimated_pixels) ** 0.5
@@ -332,32 +361,55 @@ def iter_extract(path: str | Path, content: bytes | None = None, progress_callba
                         if image.width * image.height > settings.max_image_pixels:
                             raise ValueError("Rendered PDF page exceeds image pixel limit")
                         _configure_tesseract(pytesseract)
-                        text = pytesseract.image_to_string(image, timeout=settings.ocr_timeout_seconds)
+                        text = _clean_extracted_pdf_text(
+                            pytesseract.image_to_string(image, timeout=settings.ocr_timeout_seconds),
+                            is_ocr=True,
+                        )
                         if audit is not None:
                             audit["ocr_source_units"].append(f"Page {i}")
                             audit["visual_assets_processed"] = int(audit.get("visual_assets_processed", 0)) + len(page_images)
                     except Exception as exc:
                         logger.exception("OCR failed on %s page %s", path.name, i)
                         raise RuntimeError(f"OCR failed on {path.name}, page {i}: {exc}") from exc
+                else:
+                    text = _clean_extracted_pdf_text(text, is_ocr=False)
                 b = _block(text, f"Page {i}")
-                if has_images and len((page.get_text("text") or "").strip()) >= 20 and settings.ocr_enabled:
+                significant_images = [img for img in page_images if len(img) > 3 and img[2] >= 80 and img[3] >= 80]
+                if significant_images and len((page.get_text("text") or "").strip()) >= 20 and settings.ocr_enabled:
                     # OCR the full image-bearing page as a separate evidence block.
                     # Native PDF text remains untouched and retains its own citation.
                     try:
                         import pytesseract
                         from PIL import Image
                         rect = page.rect
-                        scale = 1.25
+                        scale = 1.75
                         pixels = max(1.0, rect.width * scale) * max(1.0, rect.height * scale)
                         if pixels > settings.max_image_pixels:
                             scale *= (settings.max_image_pixels / pixels) ** 0.5
                         pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
                         visual_image = Image.open(io.BytesIO(pix.tobytes("png")))
                         _configure_tesseract(pytesseract)
-                        visual_text = pytesseract.image_to_string(
-                            visual_image, timeout=settings.ocr_timeout_seconds
+                        visual_text = _clean_extracted_pdf_text(
+                            pytesseract.image_to_string(
+                                visual_image, timeout=settings.ocr_timeout_seconds
+                            ),
+                            is_ocr=True,
                         )
-                        visual_block = _block(visual_text, f"Page {i} visual OCR")
+                        native_words = {
+                            w.casefold()
+                            for w in re.findall(r"[A-Za-z0-9]{2,}", text or "")
+                        }
+                        if native_words and visual_text:
+                            unique_lines = []
+                            for line in visual_text.splitlines():
+                                lwords = [w.casefold() for w in re.findall(r"[A-Za-z0-9]{2,}", line)]
+                                if not lwords:
+                                    continue
+                                overlap_ratio = sum(1 for w in lwords if w in native_words) / len(lwords)
+                                if overlap_ratio < 0.8:
+                                    unique_lines.append(line)
+                            visual_text = "\n".join(unique_lines).strip()
+                        visual_block = _block(visual_text, f"Page {i} visual OCR") if len(visual_text.strip()) >= 12 else None
                         if visual_block:
                             yield visual_block
                             if audit is not None:
@@ -540,9 +592,14 @@ def iter_extract(path: str | Path, content: bytes | None = None, progress_callba
                     if part.get_content_type() == 'text/html':
                         from html.parser import HTMLParser
                         class _MailHTML(HTMLParser):
-                            def __init__(self): super().__init__(); self.parts=[]
-                            def handle_data(self,data): self.parts.append(data)
-                        parser=_MailHTML(); parser.feed(value); value='\n'.join(parser.parts)
+                            def __init__(self): super().__init__(); self.parts=[]; self.skip=0
+                            def handle_starttag(self, tag, attrs):
+                                if tag.lower() in ("script", "style", "noscript"): self.skip += 1
+                            def handle_endtag(self, tag):
+                                if tag.lower() in ("script", "style", "noscript") and self.skip: self.skip -= 1
+                            def handle_data(self,data):
+                                if not self.skip: self.parts.append(data)
+                        parser=_MailHTML(); parser.feed(value); parser.close(); value='\n'.join(parser.parts)
                     if value: body.append(str(value))
                 except Exception: pass
         b=_block(('Subject: '+str(message.get('Subject'))+'\n' if message.get('Subject') else '')+'\n'.join(body), 'email body')

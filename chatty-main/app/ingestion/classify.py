@@ -9,16 +9,6 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-DOCUMENT_TYPES = (
-    "invoice",
-    "legal",
-    "question_bank",
-    "spreadsheet",
-    "report",
-    "prose",
-    "generic",
-)
-
 _SPREADSHEET_EXT = {".xlsx", ".xlsm", ".ods", ".csv"}
 
 _INVOICE_PATTERNS = (
@@ -44,6 +34,11 @@ _REPORT_PATTERNS = (
     r"\bexecutive summary\b", r"\bmethodology\b", r"\bfindings\b",
     r"\bconclusion\b", r"\brecommendations?\b", r"\bappendix\b",
     r"\bbackground\b", r"\bresults\b",
+    r"\bannual report\b", r"\bform 10-k\b", r"\b10-k\b",
+    r"\bfinancial highlights\b", r"\bconsolidated statements?\b",
+    r"\bconsolidated balance sheets?\b", r"\bresults of operations\b",
+    r"\btotal revenues?\b", r"\bgross margin\b", r"\bfiscal year\b",
+    r"\bstockholders\b", r"\bgaap\b",
 )
 
 # Classification is strictly content- and layout-based; filenames are never used as signals.

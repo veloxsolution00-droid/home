@@ -1,10 +1,11 @@
 import logging, os, threading, time, uuid
-from typing import Any
+from typing import Any, Literal
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from fastapi import FastAPI, UploadFile, File, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
@@ -38,10 +39,10 @@ class ChatRequest(BaseModel):
     question: str = Field(min_length=1, max_length=5000)
     history: list[ChatMessage] = Field(default_factory=list, max_length=8)
     session_id: str | None = None
-    scope_mode: str = "collection"
+    scope_mode: Literal["collection", "selected", "compare"] = "collection"
     document_ids: list[str] = Field(default_factory=list)
     response_mode: str = "normal"
-    max_tokens: int | None = None
+    max_tokens: int | None = Field(default=None, ge=1, le=4096)
 
 def _warm_models():
     """Load both Ollama models before the first chat request.
@@ -101,6 +102,12 @@ async def lifespan(_app):
 
 app = FastAPI(title="Offline Document Intelligence Chatbot", version="0.5.0-local",
               lifespan=lifespan)
+
+# Restrict Host headers against local DNS-rebinding attacks alongside loopback CORS.
+app.add_middleware(
+    TrustedHostMiddleware,
+    allowed_hosts=["127.0.0.1", "localhost", "[::1]", "::1", "testserver"],
+)
 
 # Allow local loopback origins for React Vite frontend (port 5173), Streamlit (8501), and local clients.
 app.add_middleware(
@@ -184,13 +191,14 @@ def health():
     if reranker_model_path:
         resolved_reranker = Path(reranker_model_path)
         if not resolved_reranker.is_absolute():
-            resolved_reranker = (Path(__file__).resolve().parents[1] / resolved_reranker).resolve()
+            resolved_reranker = (Path(__file__).resolve().parents[2] / resolved_reranker).resolve()
         model_path_exists = resolved_reranker.exists()
     else:
         model_path_exists = True
     reranker_ready = bool(st_installed and model_path_exists)
     reranker_health = {
         "available": reranker_ready,
+        "active_backend": reranker_backend,
         "sentence_transformers_installed": st_installed,
         "model": settings.reranker_model,
         "model_path": reranker_model_path or None,
@@ -223,13 +231,20 @@ def _directory_size_bytes(directory: Path) -> int:
 
 
 @app.post("/documents/upload", status_code=202)
-async def upload(files: list[UploadFile] = File(...)):
+async def upload(request: Request, files: list[UploadFile] = File(...)):
+    max_file = settings.max_file_mb * 1024 * 1024
+    max_batch = settings.max_batch_mb * 1024 * 1024
+    content_length = request.headers.get("content-length")
+    if content_length:
+        try:
+            if int(content_length) > max_batch + 10 * 1024 * 1024:
+                raise HTTPException(413, f"Batch exceeds {settings.max_batch_mb} MB total.")
+        except ValueError:
+            pass
     if not files:
         raise HTTPException(400, "Choose at least one file.")
     if len(files) > settings.max_upload_files:
         raise HTTPException(413, f"Too many files. Maximum is {settings.max_upload_files} per batch.")
-    max_file = settings.max_file_mb * 1024 * 1024
-    max_batch = settings.max_batch_mb * 1024 * 1024
     sizes, total, clean_filenames = [], 0, []
     for upload_file in files:
         filename = sanitize_filename(upload_file.filename or "upload")
@@ -313,13 +328,13 @@ async def upload(files: list[UploadFile] = File(...)):
         for item in staged_items:
             item["staged_path"].unlink(missing_ok=True)
         raise HTTPException(429, str(exc)) from exc
-    except Exception as exc:
+    except Exception:
         for job_id in created_jobs:
             db.rollback_queued_job(job_id)
         for item in staged_items:
             item["staged_path"].unlink(missing_ok=True)
         logger.exception("Batch upload staging failed")
-        raise HTTPException(500, f"Could not stage upload: {exc}") from exc
+        raise HTTPException(500, "Could not stage upload due to an internal storage error.")
     finally:
         for upload_file in files:
             await upload_file.close()
@@ -403,8 +418,9 @@ def _delete_ingestion_response(job_id: str):
         raise HTTPException(404, "Ingestion job not found.")
     except JobConflictError as exc:
         raise HTTPException(409, str(exc))
-    except JobDeletionError as exc:
-        raise HTTPException(500, f"Ingestion deletion failed: {exc}")
+    except JobDeletionError:
+        logger.exception("Ingestion history deletion failed for job %s", job_id)
+        raise HTTPException(500, "Ingestion history deletion failed due to a local storage error.")
     return {"job_id": job_id, "status": "deleted", "document_preserved": bool(document_preserved)}
 
 
@@ -434,14 +450,15 @@ def delete_document(document_id: str):
         from app.services.documents import DocumentBusyError
         if isinstance(e, DocumentBusyError):
             raise HTTPException(409, str(e)) from e
-        raise HTTPException(500, f"Deletion incomplete and recorded for recovery: {e}") from e
+        logger.exception("Document deletion failed for %s", document_id)
+        raise HTTPException(500, "Deletion incomplete and recorded for recovery. Check server logs.") from e
 
 @app.post("/admin/reconcile")
 def admin_reconcile():
     try: return {"events": reconcile()}
-    except Exception as e:
+    except Exception:
         logger.exception("Manual reconciliation failed")
-        raise HTTPException(500, f"Reconciliation failed: {e}")
+        raise HTTPException(500, "Reconciliation failed due to an internal error.")
 
 @app.get("/admin/recovery-events")
 def get_recovery_events():
@@ -488,9 +505,6 @@ def chat(req: ChatRequest):
     if req.session_id:
         try:
             from app.core.document_scope import build_scope_fingerprint
-            existing = db.get_chat_session(req.session_id, owner_id=LOCAL_OWNER_ID)
-            messages = existing["messages"] if existing else []
-
             fingerprint = ""
             if req.history:
                 for h in reversed(req.history):
@@ -503,30 +517,35 @@ def chat(req: ChatRequest):
                 target_ids = req.document_ids if req.scope_mode in ("selected", "compare") else [d["document_id"] for d in docs]
                 fingerprint = build_scope_fingerprint(req.scope_mode, target_ids, versions)
 
-            if not messages and req.history:
-                for h in req.history:
-                    messages.append(h.model_dump(exclude_none=True))
+            seed_history = [h.model_dump(exclude_none=True) for h in req.history] if req.history else []
+            new_messages = [
+                {
+                    "role": "user",
+                    "content": req.question,
+                    "scope_fingerprint": fingerprint,
+                },
+                {
+                    "role": "assistant",
+                    "content": result.get("answer", ""),
+                    "sources": result.get("sources", []),
+                    "comparison_markdown": result.get("comparison_markdown"),
+                    "claims": result.get("claims"),
+                    "confidence": result.get("confidence"),
+                    "response_mode": result.get("response_mode"),
+                    "response_seconds": result.get("response_seconds"),
+                    "scope_fingerprint": fingerprint,
+                },
+            ]
 
-            messages.append({
-                "role": "user",
-                "content": req.question,
-                "scope_fingerprint": fingerprint,
-            })
-            messages.append({
-                "role": "assistant",
-                "content": result.get("answer", ""),
-                "sources": result.get("sources", []),
-                "scope_fingerprint": fingerprint,
-            })
-
-            db.save_chat_session(
+            db.append_chat_session_messages(
                 session_id=req.session_id,
+                new_messages=new_messages,
+                seed_history=seed_history,
                 owner_id=LOCAL_OWNER_ID,
                 scope_mode=req.scope_mode,
                 scope_fingerprint=fingerprint,
                 document_ids=req.document_ids,
                 last_message=req.question[:100],
-                messages=messages,
             )
         except Exception:
             logger.exception("Failed to persist chat session %s", req.session_id)

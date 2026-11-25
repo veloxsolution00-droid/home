@@ -12,11 +12,6 @@ _URL = re.compile(
     r"|\b(?:[A-Z0-9-]+\.)+[A-Z]{2,}(?:/[^\s<>()]*)?",
     re.I,
 )
-_CITATION = re.compile(
-    r"\[\s*\d{1,3}(?:\s*,\s*\d{1,3})*\s*\]"
-    r"|\[[^\]\n]*\.(?:pdf|docx?|txt|md|xlsx?|pptx?|csv|html?)[^\]\n]*\]",
-    re.I,
-)
 
 _DECIMAL = re.compile(r"(?:\b\d+|\B)(?:\.\d+)+\b")
 _FILENAME_EXT = re.compile(
@@ -25,7 +20,7 @@ _FILENAME_EXT = re.compile(
 )
 _INITIAL = re.compile(r"\b[A-Za-z]\.")
 _ABBREVIATION = re.compile(
-    r"\b(?:Mr|Ms|Mrs|Dr|Prof|Inc|Ltd|Corp|Co|vs|Rs|No|Fig|Eq|Sec|Ch|Vol|St|Sr|Jr|etc|al|Jan|Feb|Mar|Apr|Aug|Sept?|Oct|Nov|Dec|e\.g|i\.e|U\.S|U\.K)\.",
+    r"\b(?:Mr|Ms|Mrs|Dr|Prof|Ph|Inc|Ltd|Corp|Co|vs|Rs|No|Fig|Eq|Sec|Ch|Vol|St|Sr|Jr|etc|al|Jan|Feb|Mar|Apr|Aug|Sept?|Oct|Nov|Dec|e\.g|i\.e|U\.S|U\.K|U\.S\.A)\.",
     re.I,
 )
 

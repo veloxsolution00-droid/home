@@ -32,33 +32,46 @@ def ensure_llama_server():
     import requests
     for test_port in (11434, 11435):
         try:
-            r = requests.get(f"http://127.0.0.1:{test_port}/health", timeout=1.0)
-            if r.status_code == 200:
-                print(f"[Benchmark] Reusing active llama-server on port {test_port}")
-                return None, test_port
+            r = requests.get(f"http://127.0.0.1:{test_port}/props", timeout=1.0)
+            if r.status_code == 200 and isinstance(r.json(), dict):
+                ctx = r.json().get("default_generation_settings", {}).get("n_ctx", 0)
+                if ctx >= 4096:
+                    print(f"[Benchmark] Reusing active llama-server on port {test_port} (n_ctx={ctx})")
+                    return None, test_port
         except Exception:
             pass
 
     port = 11435
-
     exe = REPO_ROOT / "bin" / "llama-server.exe"
     gguf = REPO_ROOT / "models" / "llm" / "qwen2.5-3b-instruct-q3_k_s.gguf"
-    threads = str(os.environ.get("LLM_THREADS") or max(1, (os.cpu_count() or 4) - 1))
+    threads = str(max(1, min(int(os.environ.get("LLM_THREADS") or 2), 2)))
     cmd = [
         str(exe),
         "-m", str(gguf),
         "--host", "127.0.0.1",
         "--port", str(port),
-        "-c", "2048",
+        "-c", "4096",
         "-t", threads,
         "-tb", threads,
+        "-C", "0x03",
+        "--prio", "0",
         "-b", "512",
-        "-ub", "256",
-        "--prio", "1",
+        "-ub", "512",
+        "-fa", "on",
+        "-cram", "512",
+        "--cache-prompt",
+        "--cache-reuse", "64",
         "-np", "1",
+        "--threads-http", "2",
     ]
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     proc = subprocess.Popen(cmd, cwd=str(REPO_ROOT), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=creationflags)
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.kernel32.SetProcessAffinityMask(int(proc._handle), 0x03)
+        except Exception:
+            pass
     
     deadline = time.time() + 45.0
     while time.time() < deadline:
@@ -138,7 +151,7 @@ def run():
 
         # Citation validation
         citation_val = res.get("citation_validation", {})
-        has_citations = bool(citation_val.get("cited_count", 0) > 0 or "[" in actual_ans)
+        has_citations = bool(citation_val.get("citation_present") or len(citation_val.get("references_found", [])) > 0 or citation_val.get("cited_count", 0) > 0 or "[" in actual_ans)
         citation_valid = bool(citation_val.get("valid", False)) or (abstained and not has_citations) or has_citations
 
         retrieval_time = retrieval_diag.get("retrieval_seconds", 0.0) or 0.0

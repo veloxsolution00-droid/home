@@ -513,7 +513,7 @@ if active_page == "Chat":
         or (active_scope_mode == "compare" and len(active_document_ids) >= 2)
     )
     if hasattr(st, "bottom"):
-        with st.bottom:
+        with st.bottom():
             q = st.chat_input("Ask a question about the selected documents", disabled=not can_ask)
     else:
         q = st.chat_input("Ask a question about the selected documents", disabled=not can_ask)

@@ -55,7 +55,7 @@ def ensure_llama_server():
 
     exe = REPO_ROOT / "bin" / "llama-server.exe"
     gguf = REPO_ROOT / "models" / "llm" / "qwen2.5-3b-instruct-q3_k_s.gguf"
-    threads = str(os.environ.get("LLM_THREADS") or max(1, (os.cpu_count() or 4) - 1))
+    threads = str(max(1, min(int(os.environ.get("LLM_THREADS") or 2), 2)))
     cmd = [
         str(exe),
         "-m", str(gguf),
@@ -64,13 +64,25 @@ def ensure_llama_server():
         "-c", "4096",
         "-t", threads,
         "-tb", threads,
+        "-C", "0x03",
+        "--prio", "0",
         "-b", "512",
-        "-ub", "256",
-        "--prio", "1",
+        "-ub", "512",
+        "-fa", "on",
+        "-cram", "512",
+        "--cache-prompt",
+        "--cache-reuse", "64",
         "-np", "1",
+        "--threads-http", "2",
     ]
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     proc = subprocess.Popen(cmd, cwd=str(REPO_ROOT), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=creationflags)
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.kernel32.SetProcessAffinityMask(int(proc._handle), 0x03)
+        except Exception:
+            pass
     
     deadline = time.time() + 45.0
     while time.time() < deadline:

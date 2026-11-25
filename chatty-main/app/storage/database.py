@@ -446,19 +446,6 @@ def mark_document_deletion_failed(document_id, error):
         )
 
 
-def active_jobs_for_document(document_id, exclude_job_id=None):
-    """Return active jobs referencing a document; used to serialize deletion."""
-    with connect() as conn:
-        sql = ("SELECT job_id,status FROM ingestion_jobs WHERE document_id=? "
-               "AND status IN ('queued','processing','cancel_requested','deleting')")
-        params = [document_id]
-        if exclude_job_id:
-            sql += " AND job_id!=?"
-            params.append(exclude_job_id)
-        rows = conn.execute(sql, params).fetchall()
-        return [dict(row) for row in rows]
-
-
 def indexed_document_ids():
     try:
         with connect() as conn:
@@ -482,15 +469,6 @@ def indexed_chunk_count_for_document(document_id):
         if "chunk_search" in str(exc) or "fts5" in str(exc).lower():
             return 0
         raise
-
-
-def count_other_jobs_for_document(document_id, exclude_job_id):
-    with connect() as conn:
-        row = conn.execute(
-            "SELECT COUNT(*) FROM ingestion_jobs WHERE document_id=? AND job_id!=?",
-            (document_id, exclude_job_id),
-        ).fetchone()
-        return int(row[0]) if row else 0
 
 
 def list_jobs(owner_id="local"):
@@ -745,6 +723,56 @@ def save_chat_session(
                 last_message=excluded.last_message,
                 messages_json=excluded.messages_json,
                 updated_at=excluded.updated_at
+            """,
+            (
+                session_id, owner_id, scope_mode, scope_fingerprint,
+                doc_ids_json, last_message, msgs_json, now, now
+            ),
+        )
+    return get_chat_session(session_id, owner_id=owner_id)
+
+
+def append_chat_session_messages(
+    session_id: str,
+    new_messages: list[dict],
+    seed_history: list[dict] | None = None,
+    owner_id: str = "local",
+    scope_mode: str = "collection",
+    scope_fingerprint: str = "",
+    document_ids: list[str] | None = None,
+    last_message: str = "",
+    max_messages: int = 100,
+) -> dict:
+    """Atomically append chat turn messages inside a single IMMEDIATE transaction."""
+    import json
+    now = datetime.now(timezone.utc).isoformat()
+    doc_ids_json = json.dumps(list(document_ids or []))
+    cap = max(2, int(max_messages))
+    with transaction() as conn:
+        row = conn.execute(
+            "SELECT messages_json FROM chat_sessions WHERE session_id=? AND owner_id=?",
+            (session_id, owner_id),
+        ).fetchone()
+        if row:
+            existing = json.loads(row["messages_json"] or "[]")
+        else:
+            existing = list(seed_history or [])
+        merged = (existing + list(new_messages or []))[-cap:]
+        msgs_json = json.dumps(merged, default=str)
+        conn.execute(
+            """
+            INSERT INTO chat_sessions (
+                session_id, owner_id, scope_mode, scope_fingerprint,
+                document_ids_json, last_message, messages_json, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(session_id) DO UPDATE SET
+                scope_mode=excluded.scope_mode,
+                scope_fingerprint=excluded.scope_fingerprint,
+                document_ids_json=excluded.document_ids_json,
+                last_message=excluded.last_message,
+                messages_json=excluded.messages_json,
+                updated_at=excluded.updated_at
+            WHERE chat_sessions.owner_id=excluded.owner_id
             """,
             (
                 session_id, owner_id, scope_mode, scope_fingerprint,

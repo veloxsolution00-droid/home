@@ -90,13 +90,6 @@ class DocumentScope:
             return True
         return document_id in self.document_ids
 
-    def filter_documents(self, documents: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Filter a list of document dicts to only those allowed by this scope."""
-        if self.is_collection:
-            return list(documents)
-        allowed = set(self.document_ids)
-        return [doc for doc in documents if doc.get("document_id") in allowed]
-
     def filter_hits(self, hits: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
         """Filter chunk hits to only those from documents within this scope."""
         if self.is_collection:

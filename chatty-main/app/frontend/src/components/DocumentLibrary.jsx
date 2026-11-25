@@ -151,7 +151,12 @@ export default function DocumentLibrary({
             {filteredDocs.map(doc => {
               const meta = doc.source_metadata || doc.metadata || {}
               const coverage = meta.extraction_coverage || meta.extraction_audit || {}
-              const ratio = coverage.coverage_ratio
+              const coverageStatus = coverage.coverage_status || coverage.status
+              const ratio = typeof coverage.coverage_ratio === 'number'
+                ? coverage.coverage_ratio
+                : (typeof coverage.source_units_total === 'number' && coverage.source_units_total > 0 && typeof coverage.source_units_with_text === 'number')
+                  ? coverage.source_units_with_text / coverage.source_units_total
+                  : null
               const statusStr = String(doc.processing_status || 'unknown').toLowerCase()
 
               return (
@@ -168,11 +173,11 @@ export default function DocumentLibrary({
                       <span>{fmtBytes(doc.size_bytes)}</span>
                       <span>·</span>
                       <span>{doc.chunk_count || 0} chunks</span>
-                      {coverage.status && (
+                      {coverageStatus && (
                         <>
                           <span>·</span>
                           <span className="coverage-pill">
-                            Coverage: {coverage.status}
+                            Coverage: {coverageStatus.replaceAll('_', ' ')}
                             {typeof ratio === 'number'
                               ? ` (${(ratio * 100).toFixed(0)}%)`
                               : ''}
