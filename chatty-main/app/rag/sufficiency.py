@@ -217,12 +217,95 @@ def assess_evidence_sufficiency(question: str, hits: list[dict] | None) -> dict:
         anchor_coverage = sum(1 for a in anchors if _present(a, lowered, digits_only)) / len(anchors)
 
     missing_orgs = _missing_named_entities(question or "", lowered)
+    # Distinct contact/identifier fields that must not be satisfied by partial substrings like 'mail' or 'number'
+    q_low = (question or "").casefold()
+    if re.search(r"\b(?:e-?mail|email\s+address)\b", q_low) and not re.search(r"\b(?:e-?mail)\b|@[a-z0-9.-]+\.[a-z]{2,}", lowered):
+        missing_orgs.append("email/contact")
+    if re.search(r"\bserial\s+number\b", q_low) and not _contains("serial", lowered):
+        missing_orgs.append("serial number")
+    if re.search(r"\bpassport\s+number\b", q_low) and not _contains("passport", lowered):
+        missing_orgs.append("passport number")
+    if re.search(r"\bdate\s+of\s+birth\b", q_low) and not any(_contains(tok, lowered) for tok in ("birth", "dob", "born")):
+        missing_orgs.append("date of birth")
+    if re.search(r"\b(?:expected\s+)?annual\s+salary\b", q_low) and not _contains("salary", lowered):
+        missing_orgs.append("annual salary")
+    # False employment/transition premise: "Why did X leave Y in YYYY to join Z as a <Title>?"
+    # When the named transition year or multi-word capitalized title is completely absent from
+    # hits containing Y and no matching leave/join evidence exists, fail closed before generation.
+    if not missing_orgs and re.search(r"\b(?:leave|left|resign(?:ed)?|depart(?:ed)?|join(?:ed)?)\b", q_low):
+        premise_years = re.findall(r"\b(?:19|20)\d{2}\b", question or "")
+        role_match = re.search(r"\bas\s+(?:an?\s+|the\s+)?([A-Z][A-Za-z0-9-]+(?:\s+[A-Z][A-Za-z0-9-]+){1,3})\b", question or "")
+        join_match = re.search(r"\bto\s+join\s+([A-Z][A-Za-z0-9&.\-]+(?:\s+[A-Z][A-Za-z0-9&.\-]+){0,2})\b", question or "")
+        # Extract subject/origin entity phrases (person or former employer) before "to join"
+        # so chunks from unrelated documents containing the premise year cannot mask an absence.
+        pre_join_text = re.split(r"\bto\s+join\b", question or "", maxsplit=1, flags=re.I)[0]
+        raw_phrases = re.findall(r"\b[A-Z][A-Za-z0-9&.\-]{1,}(?:\s+[A-Z][A-Za-z0-9&.\-]{1,})+\b", pre_join_text)
+        origin_single = re.findall(
+            r"\b(?:leave|left|resign(?:ed)?\s+from|depart(?:ed)?(?:\s+from)?)\s+([A-Z][A-Za-z0-9&.\-]{2,})\b",
+            pre_join_text,
+        )
+        subject_phrases = [p.casefold() for p in (raw_phrases + origin_single) if p.strip()]
+        subject_tokens = {
+            tok for phrase in subject_phrases for tok in re.findall(r"[a-z0-9&.\-]{3,}", phrase)
+            if tok not in (_GATE_STOP | _MONTHS_DAYS | {"leave", "left", "resign", "resigned", "depart", "departed", "join", "joined"})
+        }
+
+        def _hit_doc_key(hit: dict) -> str | None:
+            meta = hit.get("metadata") or {}
+            doc_id = str(meta.get("document_id") or "").strip()
+            if doc_id:
+                return doc_id
+            fn = str(meta.get("filename") or "").strip().casefold()
+            return fn or None
+
+        def _matches_subject_entity(hit_text_low: str) -> bool:
+            if any(_contains(phrase, hit_text_low) for phrase in subject_phrases):
+                return True
+            if not subject_tokens:
+                return False
+            matched_cnt = sum(1 for tok in subject_tokens if _contains(tok, hit_text_low))
+            return matched_cnt >= min(2, len(subject_tokens))
+
+        matched_hits = [
+            h for h in hits
+            if _matches_subject_entity(str(h.get("text") or "").casefold())
+        ]
+        matched_doc_keys = {k for k in (_hit_doc_key(h) for h in matched_hits) if k}
+        if matched_doc_keys:
+            entity_hits = [
+                str(h.get("text") or "").casefold()
+                for h in hits
+                if _hit_doc_key(h) in matched_doc_keys
+            ]
+        elif matched_hits:
+            entity_hits = [str(h.get("text") or "").casefold() for h in matched_hits]
+        else:
+            entity_hits = [str(h.get("text") or "").casefold() for h in hits[:2]]
+
+        scoped_text = " ".join(entity_hits) if entity_hits else lowered
+        absent_year = any(not _contains(yr, scoped_text) for yr in premise_years)
+        absent_role = bool(role_match and not _contains(role_match.group(1).casefold(), scoped_text))
+        absent_join = bool(join_match and not _contains(f"join {join_match.group(1).casefold()}", scoped_text)
+                           and absent_role)
+        if absent_year and (absent_role or absent_join):
+            missing_orgs.append("unverified transition premise")
+
+    strict_missing_orgs = [
+        org for org in missing_orgs
+        if not (
+            re.search(r"\b(?:Company|Co|Group)\.?\s*$", org)
+            and term_coverage is not None
+            and term_coverage >= 0.30
+            and best_similarity >= 0.45
+        )
+    ]
+    partial_missing_orgs = [org for org in missing_orgs if org not in strict_missing_orgs]
     conflicts = len(inspect_conflicts(hits).get("potential_conflicts") or [])
 
     reasons: list[str] = []
-    if missing_orgs:
+    if strict_missing_orgs:
         state = INSUFFICIENT
-        reasons.append(f"named organization entity not present in retrieved evidence: {', '.join(missing_orgs)}")
+        reasons.append(f"named organization entity not present in retrieved evidence: {', '.join(strict_missing_orgs)}")
     elif best_similarity < _RELEVANCE_FLOOR and (term_coverage or 0.0) < _INSUFFICIENT_COVERAGE:
         state = IRRELEVANT
         reasons.append("best similarity and question-term coverage are both below the usable floor")
@@ -238,6 +321,9 @@ def assess_evidence_sufficiency(question: str, hits: list[dict] | None) -> dict:
     elif conflicts:
         state = CONTRADICTORY
         reasons.append(f"{conflicts} potential evidence disagreement(s)")
+    elif partial_missing_orgs:
+        state = PARTIALLY_SUFFICIENT
+        reasons.append(f"partial entity match (missing: {', '.join(partial_missing_orgs)})")
     elif ((term_coverage is not None and term_coverage < _PARTIAL_COVERAGE)
           or (anchor_coverage is not None and anchor_coverage < _ANCHOR_FLOOR)):
         state = PARTIALLY_SUFFICIENT

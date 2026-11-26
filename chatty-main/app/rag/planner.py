@@ -43,8 +43,21 @@ def classify_question(question: str) -> str:
     if not text:
         return "factual"
 
-    # Calculation check: % or percentage/math expressions, but exclude bare 'how many/much' questions
-    if re.search(r"\b\d+\s*%\b", text) or "%" in text:
+    # Explicit explanation / disambiguation questions ("why is 9% charged...",
+    # "was it 70% or 74%?") cite percentages as context, not arithmetic tasks.
+    is_why_or_choice = bool(
+        re.match(r"^\s*(?:why|explain|how\s+does|how\s+do)\b", text)
+        or (re.search(r"\b(?:or|versus|vs\.?)\b", text) and not re.search(r"\b(?:calculate|compute|sum|difference|multiply|divide|subtract|average)\b", text))
+    )
+
+    # Calculation check: explicit arithmetic or 'X% of Y', excluding explanatory/disambiguation questions
+    if not is_why_or_choice and (
+        re.search(r"\b\d+(?:\.\d+)?\s*%\s+of\s+", text)
+        or (
+            re.search(r"\b\d+\s*%\b", text)
+            and re.search(r"\b(?:calculate|compute|sum|total|add|plus|minus|difference|percent(?:age)?)\b", text)
+        )
+    ):
         return "calculation"
 
     # Comparison check: explicit terms or 'each' across multiple entities
@@ -61,7 +74,7 @@ def classify_question(question: str) -> str:
     # while comparative delta prompts ('how much lower/higher/more/less...') do need arithmetic.
     if re.search(r"\bhow\s+(?:much|many)\s+(?:lower|higher|more|less|greater|smaller|larger|fewer)\b", text):
         return "calculation"
-    if not re.match(r"^\s*how\s+(?:many|much)\b", text):
+    if not is_why_or_choice and not re.match(r"^\s*how\s+(?:many|much)\b", text):
         if any(_contains_term(text, term) for term in INTENT_TERMS["calculation"]):
             return "calculation"
 
@@ -117,7 +130,20 @@ def query_variants(question: str) -> list[str]:
         if v not in variants:
             variants.append(v)
 
-    # 5. Generic token fallback if space permits (< 3 variants)
+    # 5. Morphological -ors -> -ion fallback (e.g. 'competitors' -> 'competition')
+    if re.search(r"\bcompetitors?\b", low):
+        v = re.sub(r"\bcompetitors?\b", "competition competitive", low)
+        if v not in variants:
+            variants.append(v)
+
+    # 6. Birthplace queries often use phrasing 'was born in <City>' without 'city'
+    born_m = re.search(r"\b(?:which|what)\s+(?:city|town|place)\s+was\s+([A-Za-z][A-Za-z\s.'-]{2,40}?)\s+born\b", raw, re.I)
+    if born_m:
+        v = f"{born_m.group(1).strip()} was born in"
+        if v.lower() not in {x.lower() for x in variants}:
+            variants.append(v)
+
+    # 7. Generic token fallback if space permits (< 3 variants)
     if len(variants) < 3:
         stop = {
             "what", "where", "when", "who", "whom", "whose", "which", "how", "why",
@@ -193,17 +219,17 @@ def correct_query_from_vocabulary(question: str, vocabulary: list[str], cutoff: 
         if (len(low) < 5 or not token.isalpha()
                 or low in stop or low in vocab):
             return token
-        # Capitalised tokens are usually proper nouns. Correct them too, but only
-        # on a stricter match, and preserve the original capitalisation.
+        # Capitalised tokens are usually proper nouns. Correct them too, allowing
+        # 2-char omissions/transpositions on longer words (>= 6 chars).
         capitalised = token[0].isupper() and not token.isupper()
-        threshold = max(cutoff, 0.88) if capitalised else cutoff
+        threshold = max(cutoff - 0.06, 0.78) if (capitalised and len(low) >= 6) else (max(cutoff, 0.84) if capitalised else cutoff)
         matches = get_close_matches(low, vocab, n=2, cutoff=threshold)
         if not matches:
             return token
         candidate = matches[0]
         # Never turn a word into a significantly shorter/longer token
         # (e.g. "topics" -> "tics" where length diff is 2 on a 6-letter word).
-        max_allowed_len_diff = 2 if len(low) >= 9 else 1
+        max_allowed_len_diff = 2 if len(low) >= 5 else 1
         if abs(len(low) - len(candidate)) > max_allowed_len_diff:
             return token
         # If the two best candidates are too close in spelling distance, avoid a

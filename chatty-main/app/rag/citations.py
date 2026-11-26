@@ -23,6 +23,7 @@ _ABBREVIATION = re.compile(
     r"\b(?:Mr|Ms|Mrs|Dr|Prof|Ph|Inc|Ltd|Corp|Co|vs|Rs|No|Fig|Eq|Sec|Ch|Vol|St|Sr|Jr|etc|al|Jan|Feb|Mar|Apr|Aug|Sept?|Oct|Nov|Dec|e\.g|i\.e|U\.S|U\.K|U\.S\.A)\.",
     re.I,
 )
+_LIST_ENUM_DOT = re.compile(r"(?:(?<=^)|(?<=[\s:]))\d{1,2}\.(?=\s+[A-Za-z\"'(])", re.M)
 
 # Bracketed text that is formatting rather than a source claim.
 _BRACKET_ALLOW = {
@@ -84,6 +85,7 @@ def _sentences(text: str) -> list[str]:
     masked = _DECIMAL.sub(stash, masked)
     masked = _INITIAL.sub(stash, masked)
     masked = _ABBREVIATION.sub(stash, masked)
+    masked = _LIST_ENUM_DOT.sub(stash, masked)
     parts = [part.strip() for part in _SENTENCE.findall(masked) if part.strip()]
     restored = []
     for part in parts:
@@ -110,7 +112,7 @@ def cite_verbatim_urls(answer: str, sources: list[dict]) -> str:
         if urls and not _NUMERIC_REF.search(sentence):
             refs = []
             for index, source in enumerate(sources, 1):
-                source_text = (source.get("text") or "").casefold()
+                source_text = (source.get("context_text") or source.get("text") or "").casefold()
                 if any(url in source_text for url in urls):
                     refs.append(index)
             if refs:
@@ -132,6 +134,21 @@ _CITATION_MATCH_STOP = {
 }
 
 
+def normalize_citation_punctuation(text: str) -> str:
+    """Move trailing post-period citations inside the sentence punctuation and drop bare citation lines."""
+    if not text:
+        return ""
+    # "word. [1]" or "word. [1, 2]" -> "word [1]." (avoids splitting "[1]" into an uncited orphan sentence)
+    cleaned = re.sub(
+        r"([.!?][\"'”’)]*)\s+(\[\s*\d{1,3}(?:\s*,\s*\d{1,3})*\s*\])(?=\s*(?:$|\n|[A-Z0-9\"'(]))",
+        r" \2\1",
+        text,
+    )
+    # Collapse duplicate adjacent identical citations like "[1] [1]"
+    cleaned = re.sub(r"(\[\s*\d+\s*\])\s*\1", r"\1", cleaned)
+    return cleaned
+
+
 def cite_supported_uncited_sentences(answer: str, sources: list[dict]) -> str:
     """Attach a source only when an uncited factual sentence matches its text.
 
@@ -142,6 +159,7 @@ def cite_supported_uncited_sentences(answer: str, sources: list[dict]) -> str:
     if not answer or not sources:
         return answer or ""
 
+    answer = normalize_citation_punctuation(answer)
     repaired = []
     for sentence in _sentences(answer):
         existing_refs = [int(value) for group in re.findall(
@@ -157,7 +175,7 @@ def cite_supported_uncited_sentences(answer: str, sources: list[dict]) -> str:
             repaired.append(sentence)
             continue
         claim_terms = {
-            term.casefold() for term in re.findall(r"[A-Za-z]{3,}",
+            term.casefold() for term in re.findall(r"[A-Za-z0-9]{3,}",
                                                      _BRACKET_SEGMENT.sub(" ", sentence))
             if term.casefold() not in _CITATION_MATCH_STOP
         }
@@ -166,26 +184,30 @@ def cite_supported_uncited_sentences(answer: str, sources: list[dict]) -> str:
             continue
         ranked_sources = []
         for index, source in enumerate(sources, 1):
-            text = source.get("text") or source.get("supporting_text") or ""
-            source_terms = {term.casefold() for term in re.findall(r"[A-Za-z]{3,}", text)}
+            text = source.get("context_text") or source.get("text") or source.get("supporting_text") or ""
+            source_terms = {term.casefold() for term in re.findall(r"[A-Za-z0-9]{3,}", text)}
             overlap = claim_terms & source_terms
             coverage = len(overlap) / len(claim_terms)
-            ranked_sources.append((index, overlap, coverage))
+            is_ocr = bool(re.search(r"visual\s+ocr$", str((source.get("metadata") or {}).get("source_location") or ""), re.I))
+            ranked_sources.append((index, overlap, coverage, 0 if is_ocr else 1))
         remaining = set(claim_terms)
         selected = []
+        has_strong_anchor = bool(re.search(r"\b[A-Z]{2,}\b|\d", _BRACKET_SEGMENT.sub(" ", sentence)))
+        min_useful = 1 if (len(claim_terms) <= 4 and has_strong_anchor) else 2
         while remaining and len(selected) < 4:
             best = max(ranked_sources,
-                       key=lambda item: (len(item[1] & remaining), item[2]),
+                       key=lambda item: (len(item[1] & remaining), item[2], item[3]),
                        default=None)
             if best is None:
                 break
-            source_number, overlap, _ = best
+            source_number, overlap, _, _ = best
             useful = overlap & remaining
-            if len(useful) < 2:
+            if len(useful) < min_useful:
                 break
             selected.append(source_number)
             remaining.difference_update(useful)
             ranked_sources = [item for item in ranked_sources if item[0] != source_number]
+            min_useful = 2
             if (len(claim_terms) - len(remaining)) / len(claim_terms) >= 0.7:
                 break
         if selected and (len(claim_terms) - len(remaining)) / len(claim_terms) >= 0.25:
@@ -195,6 +217,103 @@ def cite_supported_uncited_sentences(answer: str, sources: list[dict]) -> str:
             if not _NUMERIC_REF.search(sentence):
                 sentence += f" {citation}"
         repaired.append(sentence)
+    return " ".join(repaired)
+
+
+def realign_entity_citations(answer: str, sources: list[dict]) -> str:
+    """Ensure non-numeric claims also cite the passage with strongest lexical/clean-text support."""
+    if not answer or not sources:
+        return answer or ""
+    repaired = []
+    for sentence in _sentences(normalize_citation_punctuation(answer)):
+        refs = [int(x) for m in re.finditer(r"\[\s*(\d{1,3}(?:\s*,\s*\d{1,3})*)\s*\]", sentence)
+                for x in re.findall(r"\d+", m.group(1))]
+        valid_refs = [r for r in refs if 1 <= r <= len(sources)]
+        if not valid_refs:
+            repaired.append(sentence)
+            continue
+        clean = _BRACKET_SEGMENT.sub(" ", sentence)
+        claim_terms = {
+            t.casefold() for t in re.findall(r"[A-Za-z0-9]{3,}", clean)
+            if t.casefold() not in _CITATION_MATCH_STOP
+        }
+        if len(claim_terms) < 2:
+            repaired.append(sentence)
+            continue
+        # Explicit 'page N' hint in sentence (e.g. 'on page 65 [2]') -> align to matching non-OCR source Page N
+        page_hint = re.search(r"\bpage\s+(\d+)\b", clean, re.I)
+        if page_hint:
+            wanted_loc = f"page {page_hint.group(1)}"
+            hint_idx = next(
+                (
+                    i for i, s in enumerate(sources, 1)
+                    if str((s.get("metadata") or {}).get("source_location") or "").strip().lower() == wanted_loc
+                    and len(claim_terms & {t.casefold() for t in re.findall(r"[A-Za-z0-9]{3,}", str(s.get("context_text") or s.get("text") or ""))}) / len(claim_terms) >= 0.45
+                ),
+                None,
+            )
+            if hint_idx is not None and valid_refs != [hint_idx]:
+                stripped = _NUMERIC_REF.sub("", sentence)
+                stripped = re.sub(r"\s+([.!?])", r"\1", stripped).strip()
+                new_sentence = re.sub(r"([.!?][\"'”’)]*)$", f" [{hint_idx}]\\1", stripped)
+                if not _NUMERIC_REF.search(new_sentence):
+                    new_sentence += f" [{hint_idx}]"
+                repaired.append(new_sentence)
+                continue
+
+        # Prune spurious cross-document refs from multi-ref brackets [2, 6] when primary ref(s) cover >= 0.50 and extra doc has < 0.20 overlap
+        if len(valid_refs) >= 2:
+            per_ref = []
+            for r in valid_refs:
+                s_obj = sources[r - 1]
+                s_txt = str(s_obj.get("context_text") or s_obj.get("text") or "")
+                s_terms = {t.casefold() for t in re.findall(r"[A-Za-z0-9]{3,}", s_txt)}
+                s_cov = len(claim_terms & s_terms) / len(claim_terms)
+                s_fn = str((s_obj.get("metadata") or {}).get("filename") or "").lower()
+                per_ref.append((r, s_cov, s_fn))
+            best_cov = max(c for _, c, _ in per_ref)
+            best_fns = {fn for _, c, fn in per_ref if c >= max(0.50, best_cov - 0.10)}
+            filtered_refs = [r for r, c, fn in per_ref if fn in best_fns or c >= 0.35]
+            if best_fns and filtered_refs and len(filtered_refs) < len(valid_refs):
+                cit = "[" + ", ".join(map(str, filtered_refs)) + "]"
+                stripped = _NUMERIC_REF.sub("", sentence)
+                stripped = re.sub(r"\s+([.!?])", r"\1", stripped).strip()
+                sentence = re.sub(r"([.!?][\"'”’)]*)$", f" {cit}\\1", stripped)
+                if not _NUMERIC_REF.search(sentence):
+                    sentence += f" {cit}"
+                valid_refs = filtered_refs
+
+        cited_terms = set()
+        for r in valid_refs:
+            src_txt = str(sources[r - 1].get("context_text") or sources[r - 1].get("text") or "")
+            cited_terms |= {t.casefold() for t in re.findall(r"[A-Za-z0-9]{3,}", src_txt)}
+        current_cov = len(claim_terms & cited_terms) / len(claim_terms)
+        # If current cited passage(s) already cover >= 80% of terms and aren't superseded by a non-OCR identical page, keep as-is.
+        best_idx = None
+        best_score = (current_cov, 0)
+        for idx, src in enumerate(sources, 1):
+            src_txt = str(src.get("context_text") or src.get("text") or "")
+            sterms = {t.casefold() for t in re.findall(r"[A-Za-z0-9]{3,}", src_txt)}
+            cov = len(claim_terms & sterms) / len(claim_terms)
+            is_ocr = bool(re.search(r"visual\s+ocr$", str((src.get("metadata") or {}).get("source_location") or ""), re.I))
+            cand_score = (cov, 0 if is_ocr else 1)
+            if cov >= current_cov + 0.15 and cand_score > best_score:
+                best_score = cand_score
+                best_idx = idx
+        if best_idx is not None and best_idx not in valid_refs:
+            if current_cov < 0.55 and len(valid_refs) == 1:
+                new_sentence = re.sub(r"\[\s*" + str(valid_refs[0]) + r"\s*\]", f"[{best_idx}]", sentence, count=1)
+            else:
+                merged = sorted(set(valid_refs) | {best_idx})
+                cit = "[" + ", ".join(map(str, merged)) + "]"
+                stripped = _NUMERIC_REF.sub("", sentence)
+                stripped = re.sub(r"\s+([.!?])", r"\1", stripped).strip()
+                new_sentence = re.sub(r"([.!?][\"'”’)]*)$", f" {cit}\\1", stripped)
+                if not _NUMERIC_REF.search(new_sentence):
+                    new_sentence += f" {cit}"
+            repaired.append(new_sentence)
+        else:
+            repaired.append(sentence)
     return " ".join(repaired)
 
 
@@ -214,6 +333,7 @@ def realign_numeric_citations(answer: str, sources: list[dict], question: str = 
         return answer or ""
 
     from decimal import Decimal, InvalidOperation
+    from app.rag.answer_validator import _add_scaled_evidence_values
 
     def canonical(value):
         raw = str(value).replace(",", "").strip()
@@ -232,6 +352,7 @@ def realign_numeric_citations(answer: str, sources: list[dict], question: str = 
         text = str(src.get("context_text") or src.get("text") or "")
         nums = re.findall(r"(?<![\w])[-+]?\d[\d,]*(?:\.\d+)?%?(?![\w])", text)
         canon_nums = {canonical(v) for v in nums}
+        _add_scaled_evidence_values(text, canon_nums)
         terms = {
             t.casefold() for t in re.findall(r"[A-Za-z]{3,}", text)
             if t.casefold() not in _CITATION_MATCH_STOP

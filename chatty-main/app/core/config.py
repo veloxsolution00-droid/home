@@ -6,22 +6,23 @@ from urllib.parse import urlparse
 import ipaddress
 
 
+_BLOCKED_PORTS = {21, 22, 23, 25, 53, 110, 143, 445}
+
+
+def _valid_http_port(parsed) -> bool:
+    if parsed.port is None:
+        return True
+    return 1 <= parsed.port <= 65535 and parsed.port not in _BLOCKED_PORTS
+
+
 def validate_loopback_url(url: str) -> bool:
     """Return True only for an HTTP endpoint bound to a loopback host."""
     try:
         parsed = urlparse(url)
-        if parsed.scheme != "http" or not parsed.hostname:
+        if parsed.scheme != "http" or not parsed.hostname or not _valid_http_port(parsed):
             return False
 
-        if parsed.port is not None:
-            if not (1 <= parsed.port <= 65535):
-                return False
-            # Block dangerous/privileged ports to prevent SSRF against other local daemons
-            if parsed.port in {21, 22, 23, 25, 53, 110, 143, 445}:
-                return False
-
         host = parsed.hostname.lower()
-
         if host == "localhost":
             return True
 
@@ -31,26 +32,77 @@ def validate_loopback_url(url: str) -> bool:
         return False
 
 
+def is_placeholder_ollama_url(url: str) -> bool:
+    raw = str(url or "").strip()
+    return not raw or "<" in raw or ">" in raw or "FRIEND_IP" in raw.upper()
+
+
+def normalize_ollama_url(url: str) -> str:
+    """Normalize bare host/IP values like '192.168.1.50:11434' to 'http://192.168.1.50:11434'."""
+    raw = str(url or "").strip().rstrip("/")
+    if not raw or is_placeholder_ollama_url(raw):
+        return raw
+    if "://" not in raw:
+        raw = f"http://{raw}"
+    parsed = urlparse(raw)
+    if parsed.scheme == "http" and parsed.hostname and parsed.port is None and ":" not in parsed.netloc.split("]")[-1]:
+        return f"http://{parsed.netloc}:11434{parsed.path}".rstrip("/")
+    return raw
+
+
+def is_private_lan_host(host: str) -> bool:
+    """True for RFC1918/link-local LAN IPs or .local / single-label LAN hostnames (not loopback)."""
+    clean = (host or "").strip().lower().rstrip(".")
+    if not clean or clean in {"localhost", "0.0.0.0"}:
+        return False
+    try:
+        ip = ipaddress.ip_address(clean)
+        return ip.is_private and not ip.is_loopback and not ip.is_unspecified
+    except ValueError:
+        return clean.endswith(".local") or ("." not in clean and all(c.isalnum() or c == "-" for c in clean))
+
+
+def validate_remote_ollama_url(url: str) -> bool:
+    """Return True only for a plain HTTP endpoint pointing to a non-loopback LAN GPU host."""
+    normalized = normalize_ollama_url(url)
+    if is_placeholder_ollama_url(normalized):
+        return False
+    try:
+        parsed = urlparse(normalized)
+        if parsed.scheme != "http" or not parsed.hostname or not _valid_http_port(parsed):
+            return False
+        if validate_loopback_url(normalized):
+            return False
+        return is_private_lan_host(parsed.hostname)
+    except (ValueError, TypeError):
+        return False
+
+
+def validate_ollama_url(url: str, *, allow_loopback: bool = False) -> bool:
+    """Validate configured Ollama URL: strictly LAN GPU by default, loopback only when explicitly opted out."""
+    if validate_remote_ollama_url(url):
+        return True
+    return bool(allow_loopback and validate_loopback_url(normalize_ollama_url(url)))
+
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
 class Settings(BaseSettings):
 
-    # LOCAL LLM CONFIGURATION
+    # REMOTE / LOCAL LLM CONFIGURATION
 
-
-    llm_backend: str = "ollama"  # "ollama" or "llama_cpp"
-    embedding_backend: str = "ollama"  # "ollama" or "onnx"
-    embedding_model_path: str = ""
-    reranker_backend: str = "sentence_transformers"  # "sentence_transformers" or "onnx"
-    ollama_base_url: str = "http://127.0.0.1:11434"
+    llm_backend: str = "ollama"  # "ollama" (remote GPU) or "llama_cpp"
+    require_remote_ollama: bool = True
+    embedding_backend: str = "onnx"  # "onnx" (local 384d) or "ollama" (remote GPU)
+    embedding_model_path: str = "./models/embeddings/bge-small-en-v1.5-int8"
+    reranker_backend: str = "onnx"  # "onnx" or "sentence_transformers"
+    ollama_host: str = ""
+    ollama_base_url: str = ""
     llm_threads: int = 2
     onnx_threads: int = 2
 
-    # Pinned supported generation model. This default used to read "qwen3:8b",
-    # which is not the model the application is tuned for and is not installed
-    # in the supported Ollama setup, so a run without a .env file silently
-    # pointed at a missing model. It now matches GENERATION_MODEL in .env.
+    # Pinned supported generation model on Ollama.
     generation_model: str = "qwen2.5:3b"
 
     # No separate verifier model is loaded. Optional LLM verification, when
@@ -58,13 +110,14 @@ class Settings(BaseSettings):
 
     # Keep the existing embedding model to maintain
     # compatibility with the existing ChromaDB vectors.
-    embedding_model: str = "nomic-embed-text"
+    embedding_model: str = "bge-small-en-v1.5-int8"
 
     temperature: float = 0.0
+    ollama_connect_timeout: float = 10.0
     timeout: int = 300
 
     # Generation limits
-    answer_max_tokens: int = 1024
+    answer_max_tokens: int = 480
     verify_max_tokens: int = 128
 
     # --------------------------------------------------
@@ -99,10 +152,10 @@ class Settings(BaseSettings):
     # Final number of evidence chunks sent to generation. Four keeps prompt
     # prefill bounded on low-memory local machines; raise only after evaluating
     # retrieval recall and answer latency on the target corpus.
-    top_k: int = 4
+    top_k: int = 6
 
     # Retrieve additional candidates before ranking.
-    retrieval_candidate_multiplier: int = 25
+    retrieval_candidate_multiplier: int = 15
 
     # Similarity filtering.
     # Confirm whether your retrieval code uses similarity
@@ -117,7 +170,7 @@ class Settings(BaseSettings):
     hybrid_lexical_weight: float = 0.35
 
     # Number of lexical candidates.
-    lexical_candidate_limit: int = 40
+    lexical_candidate_limit: int = 120
 
     # --------------------------------------------------
     # EMBEDDING CONFIGURATION
@@ -134,12 +187,12 @@ class Settings(BaseSettings):
     # and the model below must be available or the app raises instead of degrading.
 
     # BGE cross-encoder model id, used when reranker_model_path is not set.
-    reranker_model: str = "BAAI/bge-reranker-v2-m3"
+    reranker_model: str = "BAAI/bge-reranker-base"
 
     # Optional path to a locally vendored BGE model directory. When set the model
     # is loaded from here with no network access; when empty the model id above
     # is used (still offline: the loader never contacts a remote hub).
-    reranker_model_path: str = ""
+    reranker_model_path: str = "./models/reranker/bge-reranker-base-int8"
 
     # Blend weight between the cross-encoder score and the deterministic cue
     # score: final = weight * bge + (1 - weight) * deterministic. The deterministic
@@ -189,16 +242,16 @@ class Settings(BaseSettings):
 
     # LLM CONTEXT CONFIGURATION
 
-    max_context_chars: int = 16000
-    model_context_tokens: int = 4096
-    context_safety_tokens: int = 300
-    context_chars_per_token: float = 3.5
+    max_context_chars: int = 9200
+    model_context_tokens: int = 8192
+    context_safety_tokens: int = 400
+    context_chars_per_token: float = 2.6
 
     # Programmatic evidence/citation/numeric checks are the default.
     # Optional LLM verification is off to avoid a second inference pass on
     # low-memory client machines. If enabled, it reuses generation_model.
     verify_answers: bool = False
-    llm_query_understanding_enabled: bool = True
+    llm_query_understanding_enabled: bool = False
     query_understanding_max_tokens: int = 120
 
     # CACHE CONFIGURATION
@@ -233,11 +286,22 @@ class Settings(BaseSettings):
 
     def model_post_init(self, __context: Any) -> None:
 
-        if not validate_loopback_url(self.ollama_base_url):
-            raise ValueError(
-                "OLLAMA_BASE_URL must use plain HTTP on "
-                "localhost/127.0.0.1/::1 for offline-only operation."
-            )
+        raw_ollama = (self.ollama_host or "").strip() or (self.ollama_base_url or "").strip()
+        normalized_ollama = normalize_ollama_url(raw_ollama)
+        self.ollama_host = normalized_ollama
+        self.ollama_base_url = normalized_ollama
+
+        if normalized_ollama and not is_placeholder_ollama_url(normalized_ollama):
+            if not validate_ollama_url(normalized_ollama, allow_loopback=not self.require_remote_ollama):
+                if validate_loopback_url(normalized_ollama) and self.require_remote_ollama:
+                    raise ValueError(
+                        f"OLLAMA_HOST/OLLAMA_BASE_URL ({normalized_ollama}) points to local CPU (localhost/127.0.0.1). "
+                        "Remote GPU inference is required: set OLLAMA_HOST=http://<FRIEND_IP>:11434 in .env."
+                    )
+                raise ValueError(
+                    "OLLAMA_HOST must use plain HTTP on your friend's private LAN IP/hostname "
+                    "(e.g. http://192.168.1.50:11434)."
+                )
 
         configured_data_path = Path(
             self.data_path

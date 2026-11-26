@@ -70,15 +70,19 @@ def wait_for_backend(proc, timeout=STARTUP_TIMEOUT):
 
 
 def report_health(health):
-    """Report important local dependencies."""
+    """Report important remote/local dependencies."""
 
     ollama = health.get("ollama") or {}
 
     if not ollama.get("available"):
+        base_url = ollama.get("base_url") or os.environ.get("OLLAMA_HOST") or "(unset)"
         print(
-            "\nWARNING: Ollama is not reachable."
-            "\nStart Ollama before using chat and generation."
+            f"\nERROR: Remote GPU Ollama is not reachable at {base_url}."
+            "\nCheck OLLAMA_HOST in .env, confirm your friend's GPU server is running on Wi-Fi, "
+            "and verify port 11434 connectivity (no local CPU fallback)."
         )
+        if ollama.get("error"):
+            print(f"Detail: {ollama['error']}")
 
     else:
         for kind in ("generation", "embedding"):
@@ -89,9 +93,9 @@ def report_health(health):
             ):
                 print(
                     f"\nWARNING: {kind} model '{model_name}' "
-                    f"is not installed."
+                    f"is not installed on remote Ollama ({ollama.get('base_url')})."
                 )
-                print(f"Install it using: ollama pull {model_name}")
+                print(f"Ask your friend's GPU PC to run: ollama pull {model_name}")
 
     if not (health.get("chromadb") or {}).get("available"):
         print("\nWARNING: ChromaDB is unavailable.")
@@ -179,7 +183,15 @@ def main():
             )
             return 1
 
-    print("\nLocal-only access is ENABLED.")
+    print("\nLocal UI access is loopback-only; inference uses remote GPU OLLAMA_HOST.")
+
+    try:
+        from app.retrieval.ollama import preflight_check
+        pf = preflight_check()
+        print(f"Remote GPU Ollama preflight OK: {pf['base_url']} (models verified: {', '.join(pf['required_models'])})")
+    except Exception as exc:
+        print(f"\nERROR: {exc}")
+        return 1
 
     # FastAPI command.
     backend_cmd = [

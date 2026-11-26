@@ -58,7 +58,7 @@ export default function Sidebar({
             <span className="brand-main-title">
               DOC<span className="brand-accent">AI</span>
             </span>
-            <span className="brand-sub-title">Private INTELLIGENCE</span>
+            <span className="brand-sub-title">Private Intelligence</span>
           </div>
           <button
             className="mobile-close-btn"
@@ -80,7 +80,7 @@ export default function Sidebar({
         </div>
 
         {/* Main Navigation */}
-        <div className="sidebar-section-label">WORKSPACE</div>
+        <div className="sidebar-section-label">Workspace</div>
         <nav className="sidebar-nav">
           <button
             className={`nav-button ${page === 'chat' ? 'is-active' : ''}`}

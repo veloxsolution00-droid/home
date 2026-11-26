@@ -55,23 +55,12 @@ QUESTIONS = [
 UNANSWERABLE = "What is the company's policy on sabbaticals?"
 
 
-def _ollama_models():
-    try:
-        with urllib.request.urlopen(
-                settings.ollama_base_url.rstrip("/") + "/api/tags", timeout=5) as resp:
-            return {m.get("name", "") for m in json.loads(resp.read()).get("models", [])}
-    except Exception:
-        return set()
-
-
 def _require_local_stack():
-    models = _ollama_models()
-    if not models:
-        pytest.skip(f"Ollama is not reachable at {settings.ollama_base_url}")
-    for required in (settings.generation_model, settings.embedding_model):
-        if not any(name == required or name.split(":")[0] == required.split(":")[0]
-                   for name in models):
-            pytest.skip(f"Ollama is missing the pinned model {required!r}")
+    from app.retrieval.ollama import preflight_check, OllamaUnavailableError
+    try:
+        preflight_check()
+    except OllamaUnavailableError as exc:
+        pytest.skip(f"Remote Ollama preflight failed: {exc}")
 
 
 @pytest.fixture(scope="module", autouse=True)

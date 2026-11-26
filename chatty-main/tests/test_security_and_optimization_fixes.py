@@ -337,3 +337,86 @@ def test_universal_unseen_csv_and_html_ingestion_and_grounded_qa(monkeypatch, tm
     assert ans["status"] == "success"
     assert "Dr. Elena Vance" in ans["answer"]
     assert "4412" in ans["answer"]
+
+
+def test_remote_ollama_configuration_and_no_local_fallback(monkeypatch):
+    from app.core.config import Settings, normalize_ollama_url, validate_remote_ollama_url
+    import app.retrieval.ollama as ollama
+
+    assert normalize_ollama_url("192.168.1.42") == "http://192.168.1.42:11434"
+    assert normalize_ollama_url("192.168.1.42:11434/") == "http://192.168.1.42:11434"
+    assert validate_remote_ollama_url("http://192.168.1.42:11434") is True
+    assert validate_remote_ollama_url("http://127.0.0.1:11434") is False
+    assert validate_remote_ollama_url("http://localhost:11434") is False
+    assert validate_remote_ollama_url("http://example.com:11434") is False
+
+    s = Settings(ollama_host="192.168.1.42:11434", require_remote_ollama=True)
+    assert s.ollama_base_url == "http://192.168.1.42:11434"
+
+    with pytest.raises(ValueError, match="local CPU"):
+        Settings(ollama_host="http://127.0.0.1:11434", require_remote_ollama=True)
+
+    # Placeholder or loopback URL must fail fast in ollama calls with zero fallback to 127.0.0.1
+    for bad in ("", "http://<FRIEND_IP>:11434", "http://127.0.0.1:11434", "http://localhost:11434"):
+        monkeypatch.setattr(ollama.settings, "ollama_host", bad)
+        monkeypatch.setattr(ollama.settings, "ollama_base_url", bad)
+        monkeypatch.setattr(ollama.settings, "require_remote_ollama", True)
+        with pytest.raises(ollama.OllamaUnavailableError):
+            ollama.generate("hello")
+
+    # Local llama_cpp CPU backend is blocked when require_remote_ollama=True
+    monkeypatch.setattr(ollama.settings, "ollama_host", "http://192.168.1.42:11434")
+    monkeypatch.setattr(ollama.settings, "ollama_base_url", "http://192.168.1.42:11434")
+    monkeypatch.setattr(ollama.settings, "llm_backend", "llama_cpp")
+    with pytest.raises(ollama.OllamaUnavailableError, match="llama_cpp CPU"):
+        ollama.generate("hello")
+
+
+def test_remote_ollama_preflight_and_lan_generate_and_embed(monkeypatch):
+    import app.retrieval.ollama as ollama
+
+    seen_calls = []
+    monkeypatch.delenv("OLLAMA_HOST", raising=False)
+    monkeypatch.setattr(ollama.settings, "ollama_host", "http://192.168.1.77:11434")
+    monkeypatch.setattr(ollama.settings, "ollama_base_url", "http://192.168.1.77:11434")
+    monkeypatch.setattr(ollama.settings, "require_remote_ollama", True)
+    monkeypatch.setattr(ollama.settings, "llm_backend", "ollama")
+    monkeypatch.setattr(ollama.settings, "embedding_backend", "ollama")
+    monkeypatch.setattr(ollama.settings, "generation_model", "qwen2.5:3b")
+    monkeypatch.setattr(ollama.settings, "embedding_model", "nomic-embed-text")
+    monkeypatch.setattr(ollama.settings, "ollama_connect_timeout", 8.0)
+    monkeypatch.setattr(ollama.settings, "timeout", 240)
+
+    def fake_get(url, timeout=None):
+        seen_calls.append(("GET", url, timeout))
+        return types.SimpleNamespace(
+            status_code=200,
+            raise_for_status=lambda: None,
+            json=lambda: {"models": [{"name": "qwen2.5:3b"}, {"name": "nomic-embed-text:latest"}]},
+        )
+
+    def fake_post(url, json=None, timeout=None):
+        seen_calls.append(("POST", url, timeout, json))
+        if url.endswith("/api/embed"):
+            return types.SimpleNamespace(status_code=200, raise_for_status=lambda: None, json=lambda: {"embeddings": [[0.1, 0.2]]})
+        return types.SimpleNamespace(status_code=200, raise_for_status=lambda: None, json=lambda: {"response": "ok [1]."})
+
+    monkeypatch.setattr(ollama.requests, "get", fake_get)
+    monkeypatch.setattr(ollama.requests, "post", fake_post)
+
+    pf = ollama.preflight_check()
+    assert pf["available"] is True
+    assert pf["remote"] is True
+    assert pf["base_url"] == "http://192.168.1.77:11434"
+
+    out = ollama.generate("hi")
+    assert out == "ok [1]."
+    vecs = ollama.embed(["hello"])
+    assert vecs == [[0.1, 0.2]]
+
+    assert seen_calls[0] == ("GET", "http://192.168.1.77:11434/api/tags", (8.0, 15.0))
+    assert seen_calls[1][1] == "http://192.168.1.77:11434/api/generate"
+    assert seen_calls[1][2] == (8.0, 240.0)
+    assert "num_thread" not in seen_calls[1][3]["options"]
+    assert seen_calls[2][1] == "http://192.168.1.77:11434/api/embed"
+    assert seen_calls[2][2] == (8.0, 240.0)

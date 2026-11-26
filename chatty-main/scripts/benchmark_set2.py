@@ -27,67 +27,11 @@ BENCHMARK_CASES = [
     "EVAL-091", # Sum of CGST and SGST (numerical calculation)
 ]
 
-def ensure_llama_server():
-    import requests
-    port = 11435
-    try:
-        r = requests.get(f"http://127.0.0.1:{port}/props", timeout=1.0)
-        if r.status_code == 200:
-            ctx = r.json().get("default_generation_settings", {}).get("n_ctx", 0)
-            if ctx >= 4096:
-                print(f"[Benchmark] Reusing active llama-server on port {port} (ctx={ctx})")
-                return None, port
-            else:
-                print(f"[Benchmark] Killing llama-server with low context ({ctx}) to restart with 4096")
-                subprocess.run(["taskkill", "/F", "/IM", "llama-server.exe"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                time.sleep(1.0)
-    except Exception:
-        pass
-
-    exe = REPO_ROOT / "bin" / "llama-server.exe"
-    gguf = REPO_ROOT / "models" / "llm" / "qwen2.5-3b-instruct-q3_k_s.gguf"
-    threads = str(max(1, min(int(os.environ.get("LLM_THREADS") or 2), 2)))
-    cmd = [
-        str(exe),
-        "-m", str(gguf),
-        "--host", "127.0.0.1",
-        "--port", str(port),
-        "-c", "4096",
-        "-t", threads,
-        "-tb", threads,
-        "-C", "0x03",
-        "--prio", "0",
-        "-b", "512",
-        "-ub", "512",
-        "-fa", "on",
-        "-cram", "512",
-        "--cache-prompt",
-        "--cache-reuse", "64",
-        "-np", "1",
-        "--threads-http", "2",
-    ]
-    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    proc = subprocess.Popen(cmd, cwd=str(REPO_ROOT), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=creationflags)
-    if sys.platform == "win32":
-        try:
-            import ctypes
-            ctypes.windll.kernel32.SetProcessAffinityMask(int(proc._handle), 0x03)
-        except Exception:
-            pass
-    
-    deadline = time.time() + 45.0
-    while time.time() < deadline:
-        if proc.poll() is not None:
-            raise RuntimeError(f"llama-server exited with code {proc.returncode}")
-        try:
-            r = requests.get(f"http://127.0.0.1:{port}/health", timeout=1.0)
-            if r.status_code == 200:
-                print(f"[Benchmark] llama-server ready on port {port}")
-                return proc, port
-        except Exception:
-            pass
-        time.sleep(0.5)
-    raise RuntimeError("Failed to start llama-server within 45s")
+def ensure_remote_ollama():
+    from app.retrieval.ollama import preflight_check
+    pf = preflight_check()
+    print(f"[Benchmark] Remote GPU Ollama preflight OK: {pf['base_url']} (models: {', '.join(pf['required_models'])})")
+    return pf
 
 def match_elements(text, required_groups):
     if not required_groups:
@@ -103,10 +47,8 @@ def match_elements(text, required_groups):
     return True
 
 def run():
-    proc, port = ensure_llama_server()
-    os.environ["OLLAMA_BASE_URL"] = f"http://127.0.0.1:{port}"
+    ensure_remote_ollama()
     from app.core.config import settings
-    settings.ollama_base_url = f"http://127.0.0.1:{port}"
 
     from app.rag.chat import answer, ABSTENTION
     
@@ -190,9 +132,6 @@ def run():
         print(f"Accuracy: {'PASS' if accuracy_passed else 'FAIL'}")
         print(f"Answer: {actual_ans[:180]}...")
         print()
-
-    if proc:
-        proc.terminate()
 
     # Aggregate metrics
     mean_latency = sum(r["total_seconds"] for r in results) / len(results)

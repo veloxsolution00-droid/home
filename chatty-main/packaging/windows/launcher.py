@@ -124,10 +124,17 @@ def main() -> None:
     if str(root) not in sys.path:
         sys.path.insert(0, str(root))
 
-    llm_port = _resolve_llm_port()
-    os.environ["OLLAMA_BASE_URL"] = f"http://{BACKEND_HOST}:{llm_port}"
+    from app.core.config import settings
+    from app.retrieval.ollama import preflight_check
 
-    llama_proc = _start_llama_server(root, llm_port)
+    llama_proc = None
+    if bool(getattr(settings, "require_remote_ollama", True)) or str(getattr(settings, "llm_backend", "ollama")).lower() == "ollama":
+        pf = preflight_check()
+        print(f"[RND2] Remote GPU Ollama ready at {pf['base_url']} (local CPU llama-server disabled).")
+    else:
+        llm_port = _resolve_llm_port()
+        os.environ["OLLAMA_BASE_URL"] = f"http://{BACKEND_HOST}:{llm_port}"
+        llama_proc = _start_llama_server(root, llm_port)
 
     def _cleanup(*_args):
         if llama_proc is not None and llama_proc.poll() is None:

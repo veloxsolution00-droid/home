@@ -45,18 +45,16 @@ class ChatRequest(BaseModel):
     max_tokens: int | None = Field(default=None, ge=1, le=4096)
 
 def _warm_models():
-    """Load both Ollama models before the first chat request.
-
-    Without this the first question pays model load on top of generation.
-    Failures are non-fatal; /health still reports real Ollama status.
-    """
-    from app.retrieval.ollama import generate, embed
+    """Verify and warm the configured remote Ollama generation (and optional embedding) model."""
+    from app.retrieval.ollama import preflight_check, generate, embed
     try:
+        preflight_check()
         generate("Reply with one word: ready", num_predict=4)
-        embed(["warmup"])
-        logger.info("Ollama generation and embedding models warmed")
+        if str(getattr(settings, "embedding_backend", "onnx") or "").strip().lower() == "ollama":
+            embed(["warmup"])
+        logger.info("Remote GPU Ollama model warmed at %s", settings.ollama_host or settings.ollama_base_url)
     except Exception:
-        logger.warning("Ollama warm-up skipped (service may be unavailable)", exc_info=True)
+        logger.warning("Remote Ollama warm-up skipped (check OLLAMA_HOST / Wi-Fi / remote GPU server)", exc_info=True)
 
 
 def startup_recovery():

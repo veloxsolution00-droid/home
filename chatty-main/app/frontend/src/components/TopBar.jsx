@@ -74,7 +74,7 @@ export default function TopBar({
 
         <div className="secure-badge" title="Local offline intelligence">
           <span className="secure-dot" />
-          <span>100% LOCAL & PRIVATE</span>
+          <span>LOCAL & PRIVATE</span>
         </div>
 
         <button

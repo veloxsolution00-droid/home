@@ -36,7 +36,7 @@ export default function ProcessingQueue({
             Processing <em>Queue</em>
           </h1>
           <p className="page-subtitle">
-            Monitor real-time document extraction, chunking, embedding, and vector indexing.
+            Monitor real time document extraction, chunking, embedding and vector indexing.
           </p>
         </div>
         <button className="btn-secondary" onClick={onRefresh} type="button">

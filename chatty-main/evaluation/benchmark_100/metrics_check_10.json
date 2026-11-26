@@ -1,0 +1,98 @@
+{
+  "tag": "check_10",
+  "counts": {
+    "total": 10,
+    "answer_expected": 10,
+    "abstain_expected": 0,
+    "passed": 9,
+    "partial": 0,
+    "failed": 1,
+    "claims_total": 14,
+    "claims_supported": 14
+  },
+  "abstention_confusion_matrix": {
+    "TP_abstained_correctly": 0,
+    "FN_failed_to_abstain": 0,
+    "FP_false_abstention": 0,
+    "TN_answered_correctly": 10
+  },
+  "answer_quality": {
+    "answer_accuracy_pct": 90.0,
+    "answer_accuracy_ci95": [
+      59.58,
+      98.21
+    ],
+    "factual_correctness_pct": 90.0,
+    "answer_completeness_pct": 90.0,
+    "precision_pct": 100.0,
+    "recall_pct": 90.0,
+    "f1_score_pct": 94.74,
+    "faithfulness_pct": 100.0,
+    "evidence_support_rate_pct": 100.0,
+    "hallucination_rate_pct": 0.0,
+    "abstention_accuracy_pct": 0.0,
+    "abstention_ci95": [
+      0.0,
+      0.0
+    ]
+  },
+  "retrieval_quality": {
+    "doc_precision_at_1_pct": 100.0,
+    "doc_precision_at_3_pct": 93.33,
+    "doc_precision_at_5_pct": 92.0,
+    "chunk_hit_at_1_pct": 50.0,
+    "chunk_hit_at_3_pct": 80.0,
+    "chunk_hit_at_5_pct": 80.0,
+    "recall_at_5_pct": 80.0,
+    "recall_at_10_pct": 90.0,
+    "recall_at_20_pct": 90.0,
+    "mrr": 0.6278,
+    "relevant_doc_retrieval_rate_pct": 100.0,
+    "relevant_chunk_retrieval_rate_pct": 80.0,
+    "context_relevance_pct": 95.0
+  },
+  "citation_quality": {
+    "citation_accuracy_pct": 80.0,
+    "citation_accuracy_ci95": [
+      49.02,
+      94.33
+    ],
+    "citation_completeness_pct": 100.0,
+    "source_document_accuracy_pct": 100.0,
+    "page_number_accuracy_pct": 80.0,
+    "claim_to_evidence_support_rate_pct": 100.0
+  },
+  "performance": {
+    "avg_response_time_s": 9.223,
+    "p50_latency_s": 10.216,
+    "p90_latency_s": 11.669,
+    "p95_latency_s": 15.134,
+    "avg_retrieval_latency_s": 8.027,
+    "avg_generation_latency_s": 1.091,
+    "avg_verification_latency_s": 0.0,
+    "total_pipeline_latency_s": 92.23,
+    "timeout_rate_pct": 0.0,
+    "peak_memory_mb": 930.95,
+    "avg_memory_mb": 925.58,
+    "avg_cpu_percent": 38.4,
+    "model_loading_time_s": 3.0395,
+    "avg_llm_generations_per_question": 1
+  },
+  "reliability": {
+    "successful_request_rate_pct": 100.0,
+    "failed_request_rate_pct": 0.0,
+    "exception_rate_pct": 0.0,
+    "abstention_false_positive_rate_pct": 0.0,
+    "hallucination_frequency": 0,
+    "repeated_question_consistency_pct": 100.0,
+    "inconsistent_answer_rate_pct": 0.0,
+    "consistency_sample_count": 1
+  },
+  "by_category": {
+    "direct_factual": {
+      "count": 10,
+      "passed": 9,
+      "accuracy_pct": 90.0
+    }
+  }
+}

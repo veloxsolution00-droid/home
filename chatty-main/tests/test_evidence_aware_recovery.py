@@ -463,3 +463,21 @@ def test_present_quantity_value_is_not_rewritten(monkeypatch):
     assert result["retrieval"].get("quantity_recovery") is None
     assert result["answer"].startswith("Travel expenses are reimbursed within 14 days")
 
+
+def test_scope_mismatch_denial_with_unmatched_anchor_abstains(monkeypatch):
+    chunks = [
+        {"id": "c1",
+         "text": "2024 Annual Report highlights compensation recovery policy for 2024.",
+         "metadata": {"document_id": "d1", "filename": "report.pdf", "source_location": "Page 1"},
+         "similarity": 0.72},
+    ]
+    chat, state = _setup(monkeypatch, chunks=chunks)
+    state["drafts"] = [
+        "It only contains financial highlights and compensation recovery policy for 2024, which is inconsistent with the requested year of 1998 [1]."
+    ]
+    result = chat._answer_one("What was the bonus paid in 1998?", {"d1"}, "local")
+    assert result["status"] == "insufficient_evidence"
+    assert result["abstained"] is True
+    assert result["answer"] == chat.ABSTENTION
+
+

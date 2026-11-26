@@ -383,16 +383,53 @@ def get_block_context(document_id, block_index, chunk_ordinal, max_chars=4000):
     if not rows:
         return None
     wanted = int(chunk_ordinal)
-    selected = [row for row in rows if abs(row[0] - wanted) <= 1]
-    if not selected:
-        return None
-    combined = "\n\n".join(row[1] for row in selected if row[1])
-    if len(combined) > max(1, int(max_chars)):
-        # Preserve the exact retrieved chunk rather than returning a truncated
-        # or misleading fragment of its surrounding context.
-        current = next((row[1] for row in rows if row[0] == wanted), None)
-        return current if current and len(current) <= max_chars else None
-    return combined or None
+    limit = max(1, int(max_chars))
+    for window in (
+        [row for row in rows if abs(row[0] - wanted) <= 1],
+        [row for row in rows if row[0] in (wanted, wanted + 1)],
+        [row for row in rows if row[0] in (wanted - 1, wanted)],
+        [row for row in rows if row[0] == wanted],
+    ):
+        if not window:
+            continue
+        combined = "\n\n".join(row[1] for row in window if row[1])
+        if combined and len(combined) <= limit:
+            return combined
+    return None
+
+
+def get_adjacent_page_chunks(document_id, block_index, max_ordinals: int = 1) -> list[dict]:
+    """Fetch initial chunk(s) of block_index to bridge multi-page notes, tables, and numbered steps."""
+    if document_id is None or block_index is None or int(block_index) < 0:
+        return []
+    try:
+        result = collection().get(
+            where={"$and": [
+                {"document_id": str(document_id)},
+                {"block_index": int(block_index)},
+            ]},
+            include=["documents", "metadatas"],
+        )
+    except Exception:
+        return []
+    out = []
+    for cid, text, meta in zip(
+        result.get("ids") or [], result.get("documents") or [], result.get("metadatas") or []
+    ):
+        if not text:
+            continue
+        m = meta or {}
+        if int(m.get("chunk_ordinal", 0)) <= max_ordinals:
+            out.append({
+                "id": cid,
+                "text": str(text),
+                "metadata": m,
+                "similarity": 0.50,
+                "semantic_similarity": 0.50,
+                "lexical_similarity": 0.25,
+            })
+    out.sort(key=lambda h: int((h.get("metadata") or {}).get("chunk_ordinal", 0)))
+    return out
 
 
 def delete(document_id):

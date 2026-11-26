@@ -96,7 +96,7 @@ def apply_evidence_calculation_plan(plan_text: str, evidence, question: str, sou
             or any(type(x) is not int or x < 1 or x > min(source_count, len(evidence)) for x in refs)):
         return None
     refs = sorted(set(refs))
-    cited_passages = [str(evidence[index - 1].get("text") or "") for index in refs]
+    cited_passages = [str(evidence[index - 1].get("context_text") or evidence[index - 1].get("text") or "") for index in refs]
     number_pattern = r"(?<![\w.])-?\d[\d,]*(?:\.\d+)?"
     expression_numbers = [float(x.replace(",", "")) for x in re.findall(number_pattern, expression)]
     question_numbers = {float(value.replace(",", "")) for value in re.findall(number_pattern, question or "")}

@@ -164,7 +164,7 @@ export default function Composer({
           <div className="composer-badges">
             <span className="badge-item">
               <ShieldCheck size={12} />
-              <span>Evidence-grounded</span>
+              <span>Evidence Grounded</span>
             </span>
             <span className="badge-item">
               <HardDrive size={12} />
@@ -186,7 +186,7 @@ export default function Composer({
       </form>
 
       <div className="composer-disclaimer">
-        DOC AI is private, secure, and grounded in your local documents. Verify critical facts against cited sources.
+        DOC AI is private, secure and grounded in your local documents. Verify critical information with the source documents before taking action.
       </div>
     </div>
   )

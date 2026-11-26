@@ -71,7 +71,7 @@ def _load_onnx_reranker(model_dir: str | Path):
         opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
         session = ort.InferenceSession(str(onnx_file), sess_options=opts, providers=["CPUExecutionProvider"])
         tokenizer = Tokenizer.from_file(str(tok_file))
-        tokenizer.enable_truncation(max_length=256)
+        tokenizer.enable_truncation(max_length=384)
         # XLM-RoBERTa models (e.g. bge-reranker-base) use '<pad>' (ID 1), whereas ID 0 is '<s>' (BOS).
         xlmr_pad = tokenizer.token_to_id("<pad>")
         bert_pad = tokenizer.token_to_id("[PAD]")

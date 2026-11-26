@@ -49,6 +49,10 @@ def main():
     if len(sys.argv) < 2:
         raise SystemExit("Usage: python scripts/evaluate_retrieval.py eval.jsonl [owner_id] [k]")
     path = Path(sys.argv[1])
+    from app.core.config import settings
+    if str(getattr(settings, "embedding_backend", "onnx") or "").strip().lower() == "ollama":
+        from app.retrieval.ollama import preflight_check
+        preflight_check(required_models=[settings.embedding_model])
     rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
     owner = sys.argv[2] if len(sys.argv) > 2 else "local"
     k = int(sys.argv[3]) if len(sys.argv) > 3 else 10

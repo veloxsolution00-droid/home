@@ -648,7 +648,7 @@ def indexed_chunk_count():
 
 
 @lru_cache(maxsize=8)
-def indexed_vocabulary(limit=20000):
+def indexed_vocabulary(limit=60000):
     """Return a bounded vocabulary from the persistent FTS index for typo recovery."""
     try:
         with connect() as conn:

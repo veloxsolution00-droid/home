@@ -26,6 +26,95 @@ def _clean_cell(value):
     return re.sub(r"\s+([.,;:!?])", r"\1", value)
 
 
+_DIGIT_VAL = re.compile(r"\d")
+
+
+def _extract_pdf_page_table_rows(page, raw_text: str) -> str:
+    """Reconstruct multi-column horizontal table rows from PDF word coordinates.
+
+    PyMuPDF's plain ``get_text('text')`` often splits borderless multi-year
+    financial table cells vertically across lines (e.g. placing ``2024``, ``2023``,
+    ``37,427``, ``21%`` on separate lines). When a page contains >=3 dotted-leader
+    rows or wide numeric table rows without side-by-side multi-word prose columns,
+    rebuild those rows into ``Label | Val1 | Val2`` lines while keeping prose intact.
+    """
+    if not raw_text or not raw_text.strip():
+        return raw_text or ""
+    try:
+        words = page.get_text("words") or []
+    except Exception:
+        return raw_text
+    if len(words) < 10:
+        return raw_text
+
+    sorted_w = sorted(words, key=lambda w: (w[1], w[0]))
+    rows: list[list[tuple[float, float, str]]] = []
+    cur: list[tuple[float, float, str]] = []
+    cur_y: float | None = None
+    for w in sorted_w:
+        x0, y0, x1, txt = float(w[0]), float(w[1]), float(w[2]), str(w[4])
+        if cur_y is None or abs(y0 - cur_y) <= 3.5:
+            cur.append((x0, x1, txt))
+            cur_y = y0 if cur_y is None else (cur_y * 0.7 + y0 * 0.3)
+        else:
+            rows.append(sorted(cur, key=lambda t: t[0]))
+            cur = [(x0, x1, txt)]
+            cur_y = y0
+    if cur:
+        rows.append(sorted(cur, key=lambda t: t[0]))
+
+    def _parse_row(row: list[tuple[float, float, str]]) -> tuple[list[str], int, int, int]:
+        dots = sum(1 for _, _, t in row if t == ".")
+        cells: list[str] = []
+        tok_buf: list[str] = []
+        prev_x1: float | None = None
+        for x0, x1, txt in row:
+            if txt == ".":
+                continue
+            gap = (x0 - prev_x1) if prev_x1 is not None else 0.0
+            prev_tok = tok_buf[-1] if tok_buf else ""
+            split_num_pair = (
+                gap >= 8.0
+                and tok_buf
+                and bool(_DIGIT_VAL.search(prev_tok))
+                and (bool(_DIGIT_VAL.search(txt)) or txt in {"$", "€", "£", "¥", "₹"})
+            )
+            if (prev_x1 is not None and gap >= 14.0 and tok_buf) or split_num_pair:
+                cells.append(" ".join(tok_buf))
+                tok_buf = [txt]
+            else:
+                tok_buf.append(txt)
+            prev_x1 = x1
+        if tok_buf:
+            cells.append(" ".join(tok_buf))
+        joined = " | ".join(cells)
+        joined = re.sub(r"([$€£¥₹])\s*(?:\|\s*)?(?=[\d(])", r"\1", joined)
+        joined = re.sub(r"\s*\|\s*%", "%", joined)
+        joined = re.sub(r"(\d)\s+%", r"\1%", joined)
+        final_cells = [c.strip() for c in joined.split(" | ") if c.strip()]
+        num_cells = sum(1 for c in final_cells if _DIGIT_VAL.search(c) and len(c.split()) <= 3)
+        text_cols = sum(
+            1 for c in final_cells
+            if sum(1 for w in c.split() if re.fullmatch(r"[A-Za-z*:,/-]{3,}", w)) >= 2
+        )
+        return final_cells, dots, num_cells, text_cols
+
+    parsed = [_parse_row(r) for r in rows]
+    dot_table_rows = sum(1 for fc, dots, nc, tc in parsed if dots >= 3 and nc >= 1)
+    wide_num_rows = sum(1 for fc, dots, nc, tc in parsed if len(fc) >= 2 and nc >= 2 and tc <= 1)
+    dual_text_cols = sum(1 for fc, dots, nc, tc in parsed if tc >= 2)
+    if dot_table_rows < 3 and (wide_num_rows < 3 or dual_text_cols >= 3):
+        return raw_text
+
+    out_lines: list[str] = []
+    for fc, dots, nc, tc in parsed:
+        is_tbl = (len(fc) >= 2 and nc >= 2) or (dots >= 3 and len(fc) >= 2 and nc >= 1)
+        line = " | ".join(fc) if is_tbl else " ".join(fc)
+        if line.strip():
+            out_lines.append(line.strip())
+    return "\n".join(out_lines) or raw_text
+
+
 def _clean_extracted_pdf_text(text: str, is_ocr: bool = False) -> str:
     """Normalize PDF ligatures, soft-wrapped words, and common OCR numeric typos cleanly."""
     if not text:
@@ -372,6 +461,7 @@ def iter_extract(path: str | Path, content: bytes | None = None, progress_callba
                         logger.exception("OCR failed on %s page %s", path.name, i)
                         raise RuntimeError(f"OCR failed on {path.name}, page {i}: {exc}") from exc
                 else:
+                    text = _extract_pdf_page_table_rows(page, text)
                     text = _clean_extracted_pdf_text(text, is_ocr=False)
                 b = _block(text, f"Page {i}")
                 significant_images = [img for img in page_images if len(img) > 3 and img[2] >= 80 and img[3] >= 80]

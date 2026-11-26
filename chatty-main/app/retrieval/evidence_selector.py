@@ -101,6 +101,7 @@ def select_evidence(requirement: str, hits: list[dict], max_chunks: int = 5,
                 if cand in pool:
                     pool.remove(cand)
 
+    about_ocr = bool(re.search(r"\b(?:ocr|visual|scanned|scan)\b", requirement or "", re.I))
     while pool and len(selected) < max_chunks:
         best, best_score = None, float("-inf")
         for item in pool:
@@ -116,11 +117,23 @@ def select_evidence(requirement: str, hits: list[dict], max_chunks: int = 5,
             )
             doc = _doc_key(item)
             base_page = _base_page_key(item)
-            same_page_dup = bool(
-                doc and base_page and redundancy >= 0.55
-                and any(_doc_key(old) == doc and _base_page_key(old) == base_page for old in selected)
+            is_ocr = bool(re.search(r"visual\s+ocr$", _page_key(item), re.I))
+            same_page_clean_exists = bool(
+                doc and base_page and any(
+                    _doc_key(old) == doc and _base_page_key(old) == base_page
+                    and not re.search(r"visual\s+ocr$", _page_key(old), re.I)
+                    for old in selected
+                )
             )
-            if same_page_dup and redundancy >= 0.72 and any(
+            same_page_count = sum(
+                1 for old in selected
+                if doc and base_page and _doc_key(old) == doc and _base_page_key(old) == base_page
+            )
+            same_page_dup = bool(
+                same_page_count >= 1
+                and (redundancy >= 0.55 or (is_ocr and not about_ocr and same_page_clean_exists) or same_page_count >= 2)
+            )
+            if same_page_dup and (redundancy >= 0.72 or (is_ocr and not about_ocr and same_page_clean_exists) or same_page_count >= 2) and any(
                 c for c in pool
                 if c is not item
                 and (c.get("id") or ((c.get("metadata") or {}).get("document_id"), c.get("text"))) not in selected_ids

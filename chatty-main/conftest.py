@@ -44,6 +44,9 @@ def _isolate_test_environment(monkeypatch, tmp_path):
     monkeypatch.setattr(config.settings, "logs_path", logs)
     monkeypatch.setattr(config.settings, "jobs_path", jobs)
     monkeypatch.setattr(config.settings, "sqlite_path", sqlite_file)
+    monkeypatch.setattr(config.settings, "ollama_host", "http://192.168.1.99:11434")
+    monkeypatch.setattr(config.settings, "ollama_base_url", "http://192.168.1.99:11434")
+    monkeypatch.setattr(config.settings, "require_remote_ollama", True)
 
     store._client = None
     store._collection = None

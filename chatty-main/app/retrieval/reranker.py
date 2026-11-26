@@ -24,7 +24,10 @@ _STOP = {"the", "and", "for", "with", "what", "when", "where", "which", "who", "
 _APPARATUS = re.compile(
     r"(about this edition|copyright|isbn|transcription, correction|"
     r"editorial commentary|\[UVAstudstaff\]|^\s*glossary\s*$|^\s*index\s*$|"
-    r"all rights reserved|read and download free books|downloaded from [a-z0-9.-]+)",
+    r"all rights reserved|read and download free books|downloaded from [a-z0-9.-]+|"
+    r"index\s+to\s+exhibits|consent\s+of\s+independent\s+registered\s+public\s+accounting|"
+    r"certification\s+pursuant\s+to\s+18\s+u\.?s\.?c|sarbanes-oxley\s+act\s+of\s+2002|"
+    r"power\s+of\s+attorney)",
     re.I | re.M
 )
 # Structural front matter. A table of contents legitimately answers chapter or
@@ -39,6 +42,7 @@ _BOILERPLATE_TOPIC = {
     "editorial", "glossary", "index", "contents", "copyright", "isbn", "markup",
     "download", "downloads", "downloaded", "free", "catalogue", "catalog",
     "publisher", "publishers", "order", "orders", "buy", "purchase", "scan", "code",
+    "published", "publication", "translator", "translation", "title", "cover",
 }
 _NUMBER = re.compile(r"(?<!\w)(?:₹|rs\.?\s*)?\d[\d,]*(?:\.\d+)?%?(?!\w)", re.I)
 
@@ -181,6 +185,16 @@ def rerank(query: str, hits: list[dict], limit: int | None = None) -> list[dict]
     # Whether the question concerns apparatus is a property of the question, so
     # it is decided once here rather than from each candidate's coverage.
     about_boilerplate = _query_about_boilerplate(query)
+    about_ocr = bool(re.search(r"\b(?:ocr|visual|scanned|scan)\b", query or "", re.I))
+    clean_pages_present = {
+        (
+            str((h.get("metadata") or {}).get("document_id") or ""),
+            re.sub(r"\s+visual\s+ocr$", "", str((h.get("metadata") or {}).get("source_location") or ""), flags=re.I).strip().lower(),
+        )
+        for h in hits
+        if not re.search(r"visual\s+ocr$", str((h.get("metadata") or {}).get("source_location") or ""), re.I)
+        and len((h.get("text") or "").strip()) >= 100
+    }
     ranked = []
     for hit in hits:
         text = hit.get("text", "") or ""
@@ -236,6 +250,17 @@ def rerank(query: str, hits: list[dict], limit: int | None = None) -> list[dict]
             # demoted only when it barely relates to the query.
             factor = 0.65
             item["boilerplate"] = True
+        elif len(text.strip()) < 110 and not about_boilerplate:
+            factor *= 0.65
+        meta = hit.get("metadata") or {}
+        loc = str(meta.get("source_location") or "")
+        if not about_ocr and re.search(r"visual\s+ocr$", loc, re.I):
+            page_key = (
+                str(meta.get("document_id") or ""),
+                re.sub(r"\s+visual\s+ocr$", "", loc, flags=re.I).strip().lower(),
+            )
+            if page_key in clean_pages_present:
+                factor *= 0.60
         item["_rerank_base"] = item["rerank_score"]
         item["_rerank_factor"] = factor
         item["rerank_score"] = item["_rerank_base"] * factor
@@ -245,18 +270,30 @@ def rerank(query: str, hits: list[dict], limit: int | None = None) -> list[dict]
     # Bounded candidate pool for local cross-encoder: evidence selector selects at most
     # top_k (typically <= 5) chunks. Reranking top 20 candidates captures the relevant pool
     # and keeps ONNX cross-encoder execution fast (~0.05s).
-    pool_size = min(len(ranked), max(12, (limit * 3) if limit else 16))
+    pool_size = min(len(ranked), max(25, (limit * 3) if limit else 25))
     to_rerank = ranked[:pool_size]
     tail = ranked[pool_size:]
 
     _apply_bge(query, to_rerank)
+    weight = max(0.0, min(1.0, float(getattr(settings, "reranker_bge_weight", 0.7))))
+    min_reranked = min((float(item.get("rerank_score") or 0.0) for item in to_rerank), default=0.0)
     for item in to_rerank:
+        pin = float(item.pop("_pin_boost", 0.0) or 0.0)
+        if pin > 0:
+            item["rerank_score"] = min(1.0, float(item.get("rerank_score") or 0.0) + pin)
         item.pop("_rerank_base", None)
         item.pop("_rerank_factor", None)
     for item in tail:
+        # Scale tail onto the exact same [0, 1] range as to_rerank (with bge=0.0) and
+        # clamp strictly below the lowest BGE-reranked item so tail chunks never outrank to_rerank.
+        pin = float(item.pop("_pin_boost", 0.0) or 0.0)
+        det = max(0.0, min(1.0, float(item.get("_rerank_base") or 0.0) / _DETERMINISTIC_MAX))
+        scaled = (1.0 - weight) * det * float(item.get("_rerank_factor") or 1.0)
+        item["rerank_score"] = min(1.0, min(scaled, max(0.0, min_reranked * 0.90)) + pin)
         item.pop("_rerank_base", None)
         item.pop("_rerank_factor", None)
     to_rerank.sort(key=lambda h: h["rerank_score"], reverse=True)
+    tail.sort(key=lambda h: h["rerank_score"], reverse=True)
     all_ranked = to_rerank + tail
     return all_ranked[:limit] if limit else all_ranked
 

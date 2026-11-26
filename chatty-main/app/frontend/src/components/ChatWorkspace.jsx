@@ -57,7 +57,7 @@ export default function ChatWorkspace({
             </h1>
 
             <p className="welcome-desc">
-              Ask questions across your private PDF reports, spreadsheets, contracts, text files, and technical records. Every answer is grounded directly in local evidence with citations.
+              Ask Questions Across Your Private Documents.
             </p>
 
             <div className="welcome-metrics-row">
@@ -77,7 +77,7 @@ export default function ChatWorkspace({
               </div>
               <div className="metric-chip">
                 <ShieldCheck size={13} />
-                <span>100% Local & Secure</span>
+                <span>Local & Secure</span>
               </div>
             </div>
           </div>

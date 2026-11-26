@@ -445,6 +445,9 @@ def summarize_answer_quality(records):
 
 
 def run(selected, api=None, output_dir=None, timeout=1200):
+    from app.retrieval.ollama import preflight_check
+    pf = preflight_check()
+    print(f"[eval_live_corpus] Remote GPU Ollama preflight OK: {pf['base_url']} ({', '.join(pf['required_models'])})")
     types = doc_types()
     inventory = document_inventory()
     results = []
