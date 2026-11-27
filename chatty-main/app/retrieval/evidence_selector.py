@@ -52,7 +52,10 @@ def select_evidence(requirement: str, hits: list[dict], max_chunks: int = 5,
         if not text:
             continue
         item = dict(hit)
-        item["_terms"] = _terms(text)
+        terms = _terms(text)
+        item["_terms"] = terms
+        item["_sim_prefix"] = text[:600].lower()
+        item["_sim_words"] = set(re.findall(r"\w+", item["_sim_prefix"]))
         # Prefer the reranked score, falling back to raw similarity only when
         # the reranker did not run. Test for None explicitly: a legitimate
         # rerank_score of 0.0 must not fall through to a high `similarity` via
@@ -111,10 +114,22 @@ def select_evidence(requirement: str, hits: list[dict], max_chunks: int = 5,
                 continue
             if len(text) > max_chars or chars + len(text) > max_chars:
                 continue
-            redundancy = max(
-                (SequenceMatcher(None, text[:1200].lower(), old.get("text", "")[:1200].lower()).ratio()
-                 for old in selected), default=0.0
-            )
+            t_low = item.get("_sim_prefix") or text[:600].lower()
+            t_words = item.get("_sim_words") or set()
+            redundancy = 0.0
+            for old in selected:
+                o_words = old.get("_sim_words") or set()
+                if t_words and o_words:
+                    union_len = len(t_words | o_words)
+                    if union_len and (len(t_words & o_words) / union_len) < 0.30:
+                        continue
+                o_low = old.get("_sim_prefix")
+                if o_low is None:
+                    o_low = (old.get("text", "") or "")[:600].lower()
+                    old["_sim_prefix"] = o_low
+                sm = SequenceMatcher(None, t_low, o_low)
+                if sm.quick_ratio() >= 0.45:
+                    redundancy = max(redundancy, sm.ratio())
             doc = _doc_key(item)
             base_page = _base_page_key(item)
             is_ocr = bool(re.search(r"visual\s+ocr$", _page_key(item), re.I))

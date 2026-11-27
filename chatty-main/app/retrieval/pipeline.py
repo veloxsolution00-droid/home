@@ -1,4 +1,5 @@
 """Fuse independently generated local dense and lexical retrieval routes."""
+import time
 from app.retrieval.dense_search import rank_dense_candidates
 from app.retrieval.keyword_search import rank_keyword_candidates
 from app.retrieval.fusion import reciprocal_rank_fusion
@@ -12,14 +13,20 @@ def rank_candidates_with_diagnostics(query: str, candidates: list[dict],
     # Include the merged hybrid order as a third signal. Dense and FTS lists
     # carry their own route ranks when produced by the independent store APIs.
     hybrid = sorted(candidates, key=lambda h: float(h.get("similarity") or 0), reverse=True)
+    t_fuse0 = time.perf_counter()
     fused = reciprocal_rank_fusion([dense, keyword, hybrid])
+    fusion_seconds = time.perf_counter() - t_fuse0
     independent_routes = any("dense_rank" in hit or "keyword_rank" in hit for hit in candidates)
+    t_rerank0 = time.perf_counter()
     ranked = rerank(query, fused, limit=limit)
+    reranking_seconds = time.perf_counter() - t_rerank0
     diagnostics = {
         "dense_candidates": len(dense),
         "keyword_candidates": len(keyword),
         "fusion_candidates": len(fused),
         "reranked_candidates": len(ranked),
+        "fusion_seconds": round(fusion_seconds, 6),
+        "reranking_seconds": round(reranking_seconds, 6),
         "retrieval_routes": ["dense_chroma", "fts5_keyword", "hybrid_score"],
         "routes_generated_independently": independent_routes,
         "candidate_pool_shared": not independent_routes,

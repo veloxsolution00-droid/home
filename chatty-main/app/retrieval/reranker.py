@@ -254,6 +254,19 @@ def rerank(query: str, hits: list[dict], limit: int | None = None) -> list[dict]
             factor *= 0.65
         meta = hit.get("metadata") or {}
         loc = str(meta.get("source_location") or "")
+        q_low = (query or "").lower()
+        q_terms = {t for t in _tokens(query) if len(t) > 2}
+        # Metadata-aware boost: honor explicit section headings and structured tables cleanly.
+        sec_heading = str(meta.get("section_heading") or "").strip().lower()
+        if sec_heading and q_terms:
+            sec_terms = {t for t in _tokens(sec_heading) if len(t) > 2}
+            if sec_terms and (sec_terms & q_terms):
+                factor *= 1.08
+        if meta.get("content_type") == "table" and re.search(
+            r"\b(?:table|tabulate|specifications?|specs?|columns?|rows?|matrix|schedule|capacity|figures?|metrics?|numbers?)\b",
+            q_low,
+        ):
+            factor *= 1.12
         if not about_ocr and re.search(r"visual\s+ocr$", loc, re.I):
             page_key = (
                 str(meta.get("document_id") or ""),
@@ -268,11 +281,44 @@ def rerank(query: str, hits: list[dict], limit: int | None = None) -> list[dict]
 
     ranked.sort(key=lambda h: h["rerank_score"], reverse=True)
     # Bounded candidate pool for local cross-encoder: evidence selector selects at most
-    # top_k (typically <= 5) chunks. Reranking top 20 candidates captures the relevant pool
-    # and keeps ONNX cross-encoder execution fast (~0.05s).
-    pool_size = min(len(ranked), max(25, (limit * 3) if limit else 25))
-    to_rerank = ranked[:pool_size]
-    tail = ranked[pool_size:]
+    # top_k (typically <= 8) chunks. Reranking top 18 candidates captures the relevant pool
+    # while trimming CPU cross-encoder latency substantially.
+    pool_size = min(len(ranked), max(16, (limit * 3) if limit else 18))
+    distinct_docs = list(dict.fromkeys(
+        str((item.get("metadata") or {}).get("document_id") or "")
+        for item in ranked
+        if (item.get("metadata") or {}).get("document_id")
+    ))
+    if 2 <= len(distinct_docs) <= 6 and len(ranked) > pool_size:
+        # Ensure each represented document (e.g. in a multi-doc comparison) keeps
+        # top candidates inside the BGE reranking window rather than being crowded out.
+        per_doc_keep = max(2, pool_size // len(distinct_docs))
+        picked_ids = set()
+        balanced = []
+        by_doc_bucket: dict[str, list[dict]] = {d: [] for d in distinct_docs}
+        for item in ranked:
+            did = str((item.get("metadata") or {}).get("document_id") or "")
+            if did in by_doc_bucket and len(by_doc_bucket[did]) < per_doc_keep:
+                by_doc_bucket[did].append(item)
+        for idx in range(per_doc_keep):
+            for d in distinct_docs:
+                if idx < len(by_doc_bucket[d]) and len(balanced) < pool_size:
+                    cand = by_doc_bucket[d][idx]
+                    cid = id(cand)
+                    if cid not in picked_ids:
+                        picked_ids.add(cid)
+                        balanced.append(cand)
+        for item in ranked:
+            if len(balanced) >= pool_size:
+                break
+            if id(item) not in picked_ids:
+                picked_ids.add(id(item))
+                balanced.append(item)
+        to_rerank = balanced
+        tail = [item for item in ranked if id(item) not in picked_ids]
+    else:
+        to_rerank = ranked[:pool_size]
+        tail = ranked[pool_size:]
 
     _apply_bge(query, to_rerank)
     weight = max(0.0, min(1.0, float(getattr(settings, "reranker_bge_weight", 0.7))))

@@ -2,15 +2,18 @@
 import logging
 import math
 import os
+import re
 import time
-import requests
-from threading import BoundedSemaphore
 from contextlib import contextmanager
+from threading import BoundedSemaphore
+from urllib.parse import urlparse
+import requests
 from app.core.config import (
     settings,
     is_placeholder_ollama_url,
     normalize_ollama_url,
     validate_loopback_url,
+    validate_ollama_runtime_config,
     validate_ollama_url,
 )
 
@@ -18,6 +21,10 @@ logger = logging.getLogger(__name__)
 
 # Keep inference requests bounded so one client doesn't flood the remote GPU queue.
 _MODEL_SLOT = BoundedSemaphore(value=max(1, int(settings.inference_concurrency)))
+_REMOTE_CHECK_HELP = (
+    "Run `ollama ps` on the remote GPU machine to inspect PROCESSOR (GPU/CPU) allocation, "
+    "VRAM usage, and active context length; verify CUDA/ROCm drivers if running on CPU."
+)
 
 
 class OllamaUnavailableError(RuntimeError):
@@ -31,13 +38,27 @@ def _lan_timeout(read_timeout=None) -> tuple[float, float]:
     return (connect, read)
 
 
+def _safe_endpoint(url: str) -> str:
+    """Return scheme://host:port without credentials, query, or path."""
+    if not url:
+        return ""
+    try:
+        p = urlparse(str(url))
+        if p.scheme and p.hostname:
+            host = f"[{p.hostname}]" if ":" in p.hostname else p.hostname
+            return f"{p.scheme}://{host}:{p.port}" if p.port else f"{p.scheme}://{host}"
+    except Exception:
+        pass
+    return str(url).split("?", 1)[0]
+
+
 def _resolve_ollama_base_url() -> str:
     """Resolve and strictly validate the Ollama base URL without silent localhost CPU fallback."""
     env_host = str(os.environ.get("OLLAMA_HOST") or "").strip()
     cfg_host = str(getattr(settings, "ollama_host", "") or "").strip()
     cfg_base = str(getattr(settings, "ollama_base_url", "") or "").strip()
 
-    # Respect monkeypatched settings.ollama_base_url in tests while keeping OLLAMA_HOST authoritative at runtime.
+    # Respect monkeypatched settings.ollama_base_url / ollama_host in tests while keeping env OLLAMA_HOST authoritative at runtime.
     if cfg_base and cfg_base != cfg_host:
         raw = cfg_base
     elif env_host:
@@ -45,26 +66,22 @@ def _resolve_ollama_base_url() -> str:
     else:
         raw = cfg_host or cfg_base
 
-    url = normalize_ollama_url(raw)
-    require_remote = bool(getattr(settings, "require_remote_ollama", True))
+    class _ProxyCfg:
+        llm_backend = getattr(settings, "llm_backend", "ollama")
+        require_remote_ollama = bool(getattr(settings, "require_remote_ollama", True))
+        ollama_host = raw
+        ollama_base_url = raw
 
-    if is_placeholder_ollama_url(url):
-        raise OllamaUnavailableError(
-            f"Remote GPU Ollama URL is not configured (OLLAMA_HOST={raw!r}). "
-            "Local CPU fallback to 127.0.0.1/localhost is disabled. "
-            "Set OLLAMA_HOST=http://<FRIEND_IP>:11434 in .env and check your Wi-Fi connection."
-        )
-    if require_remote and validate_loopback_url(url):
-        raise OllamaUnavailableError(
-            f"Refusing local CPU Ollama endpoint ({url}) because REQUIRE_REMOTE_OLLAMA=true. "
-            "Set OLLAMA_HOST=http://<FRIEND_IP>:11434 in .env and check your friend's GPU server and Wi-Fi."
-        )
-    if not validate_ollama_url(url, allow_loopback=not require_remote):
-        raise OllamaUnavailableError(
-            f"Invalid Ollama endpoint URL ({url!r}). Use plain HTTP on your friend's Wi-Fi LAN IP "
-            "(for example http://192.168.1.50:11434)."
-        )
-    return url.rstrip("/")
+    # Preserve existing llama_cpp rejection message cleanly for callers/tests checking LLM_BACKEND.
+    llm_backend = str(_ProxyCfg.llm_backend or "ollama").strip().lower()
+    if llm_backend == "llama_cpp" and _ProxyCfg.require_remote_ollama:
+        if raw and not is_placeholder_ollama_url(raw) and not validate_loopback_url(normalize_ollama_url(raw)):
+            return normalize_ollama_url(raw).rstrip("/")
+
+    try:
+        return validate_ollama_runtime_config(_ProxyCfg, env_host="")
+    except ValueError as exc:
+        raise OllamaUnavailableError(str(exc)) from exc
 
 def _validate_embedding_vectors(vectors, expected_count):
     """Reject malformed vectors before they reach the persistent vector store."""
@@ -165,7 +182,318 @@ def _has_model(names, configured):
     return False
 
 
-def preflight_check(required_models: list[str] | None = None, verify_models: bool = True) -> dict:
+def _model_match_entry(entries: list[dict], configured: str) -> dict | None:
+    if not entries or not configured:
+        return None
+    target = configured.strip()
+    for entry in entries:
+        name = str(entry.get("name") or entry.get("model") or "").strip()
+        if name == target or name == f"{target}:latest":
+            return entry
+    if ":" not in target:
+        base = target.split(":", 1)[0]
+        for entry in entries:
+            name = str(entry.get("name") or entry.get("model") or "").strip()
+            if name.split(":", 1)[0] == base:
+                return entry
+    return None
+
+
+def _as_optional_int(value) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def classify_gpu_offload(ps_entry: dict | None) -> dict:
+    """Classify remote Ollama model execution device strictly from /api/ps runtime fields."""
+    if not isinstance(ps_entry, dict):
+        return {
+            "model_loaded": False,
+            "gpu_status": "not_loaded",
+            "size_bytes": None,
+            "size_vram_bytes": None,
+            "vram_ratio": None,
+        }
+    size_bytes = _as_optional_int(ps_entry.get("size"))
+    vram_bytes = _as_optional_int(ps_entry.get("size_vram"))
+    if size_bytes is None or size_bytes <= 0 or vram_bytes is None or vram_bytes < 0:
+        return {
+            "model_loaded": True,
+            "gpu_status": "unknown",
+            "size_bytes": size_bytes,
+            "size_vram_bytes": vram_bytes,
+            "vram_ratio": None,
+        }
+    ratio = round(min(1.0, vram_bytes / size_bytes), 4)
+    if vram_bytes == 0:
+        gpu_status = "cpu_only"
+    elif vram_bytes >= size_bytes:
+        gpu_status = "gpu_full"
+    else:
+        gpu_status = "gpu_partial"
+    return {
+        "model_loaded": True,
+        "gpu_status": gpu_status,
+        "size_bytes": size_bytes,
+        "size_vram_bytes": vram_bytes,
+        "vram_ratio": ratio,
+    }
+
+
+def _parse_show_metadata(show_payload: dict | None) -> dict:
+    """Extract model architectural metadata from /api/show (non-runtime metadata only)."""
+    if not isinstance(show_payload, dict):
+        return {
+            "authoritative_runtime": False,
+            "model_max_context_length": None,
+            "show_num_ctx": None,
+            "parameter_size": None,
+            "quantization_level": None,
+        }
+    details = show_payload.get("details") if isinstance(show_payload.get("details"), dict) else {}
+    model_info = show_payload.get("model_info") if isinstance(show_payload.get("model_info"), dict) else {}
+    arch_ctx = None
+    for k, v in model_info.items():
+        if str(k).endswith("context_length"):
+            parsed_val = _as_optional_int(v)
+            if parsed_val and parsed_val > 0:
+                arch_ctx = parsed_val
+                break
+    params_text = str(show_payload.get("parameters") or "")
+    m_ctx = re.search(r"(?im)^\s*num_ctx\s+(\d+)\b", params_text)
+    show_num_ctx = int(m_ctx.group(1)) if m_ctx else None
+    return {
+        "authoritative_runtime": False,
+        "model_max_context_length": arch_ctx,
+        "show_num_ctx": show_num_ctx,
+        "parameter_size": details.get("parameter_size"),
+        "quantization_level": details.get("quantization_level"),
+    }
+
+
+def verify_runtime_context(
+    configured_ctx: int,
+    ps_entry: dict | None,
+    show_meta: dict | None,
+    request_options: dict | None,
+) -> dict:
+    """Verify request num_ctx, /api/ps runtime context_length, and /api/show limits."""
+    req_ctx = _as_optional_int((request_options or {}).get("num_ctx"))
+    ps_ctx = _as_optional_int((ps_entry or {}).get("context_length")) if isinstance(ps_entry, dict) else None
+    arch_ctx = (show_meta or {}).get("model_max_context_length")
+    warnings = []
+    if req_ctx != configured_ctx:
+        warnings.append(
+            f"Generation options num_ctx={req_ctx} does not match MODEL_CONTEXT_TOKENS={configured_ctx}."
+        )
+        status_val = "mismatch"
+    elif arch_ctx is not None and arch_ctx < configured_ctx:
+        warnings.append(
+            f"Model architectural max context ({arch_ctx}) is smaller than MODEL_CONTEXT_TOKENS={configured_ctx}."
+        )
+        status_val = "mismatch"
+    elif ps_ctx is not None:
+        if ps_ctx < configured_ctx:
+            warnings.append(
+                f"Remote runtime /api/ps context_length={ps_ctx} is smaller than requested MODEL_CONTEXT_TOKENS={configured_ctx} (silent reduction)."
+            )
+            status_val = "mismatch"
+        else:
+            status_val = "verified_runtime"
+    else:
+        status_val = "unverified_runtime"
+        warnings.append(
+            "Remote /api/ps did not expose an active runtime context_length; /api/show metadata cannot prove runtime num_ctx."
+        )
+    return {
+        "configured_num_ctx": configured_ctx,
+        "request_num_ctx": req_ctx,
+        "runtime_context_length": ps_ctx,
+        "model_max_context_length": arch_ctx,
+        "show_num_ctx": (show_meta or {}).get("show_num_ctx"),
+        "context_verification_status": status_val,
+        "warnings": warnings,
+    }
+
+
+def build_generation_options(num_predict=None, model_context_tokens=None, base_url: str | None = None) -> dict:
+    """Build generation options guaranteeing configured MODEL_CONTEXT_TOKENS is sent as num_ctx."""
+    cap = settings.answer_max_tokens if num_predict is None else num_predict
+    ctx_needed = int(settings.model_context_tokens if model_context_tokens is None else model_context_tokens)
+    stop_sequences = ["\nANSWER:", "\nQUESTION:", "</EVIDENCE>", "<EVIDENCE>"]
+    options = {
+        "temperature": settings.temperature,
+        "num_ctx": ctx_needed,
+        "repeat_penalty": 1.12,
+        "top_k": 40,
+        "top_p": 0.9,
+        "stop": stop_sequences,
+    }
+    if base_url and validate_loopback_url(base_url):
+        options["num_thread"] = max(1, min(int(getattr(settings, "llm_threads", 2) or 2), 2))
+    if cap:
+        options["num_predict"] = max(1, int(cap))
+    return options
+
+
+def validate_prompt_context_budget(prompt: str, system_prompt: str = "", max_output_tokens: int | None = None) -> dict:
+    """Verify prompt + system instructions + reserved output fits within MODEL_CONTEXT_TOKENS."""
+    ctx_limit = max(512, int(settings.model_context_tokens))
+    chars_per_tok = max(1.0, float(getattr(settings, "context_chars_per_token", 2.6) or 2.6))
+    safety_tokens = max(0, int(getattr(settings, "context_safety_tokens", 400) or 0))
+    out_tokens = int(settings.answer_max_tokens if max_output_tokens is None else max_output_tokens)
+    prompt_chars = len(str(prompt or "")) + len(str(system_prompt or ""))
+    estimated_input_tokens = math.ceil(prompt_chars / chars_per_tok)
+    total_reserved = estimated_input_tokens + out_tokens + safety_tokens
+    return {
+        "model_context_tokens": ctx_limit,
+        "estimated_input_tokens": estimated_input_tokens,
+        "output_tokens": out_tokens,
+        "safety_tokens": safety_tokens,
+        "estimated_total_tokens": total_reserved,
+        "within_budget": estimated_input_tokens + out_tokens <= ctx_limit,
+    }
+
+
+def diagnose_remote_ollama(model: str | None = None) -> dict:
+    """Inspect /api/tags, /api/ps, /api/show and request options without assuming GPU execution."""
+    target_model = model or settings.generation_model
+    configured_ctx = int(settings.model_context_tokens)
+    try:
+        base_url = _resolve_ollama_base_url()
+    except OllamaUnavailableError as exc:
+        return {
+            "remote_endpoint": _safe_endpoint(str(getattr(settings, "ollama_host", "") or getattr(settings, "ollama_base_url", ""))),
+            "model": target_model,
+            "model_available": False,
+            "model_loaded": False,
+            "gpu_status": "unknown",
+            "size_bytes": None,
+            "size_vram_bytes": None,
+            "vram_ratio": None,
+            "configured_num_ctx": configured_ctx,
+            "request_num_ctx": configured_ctx,
+            "runtime_context_length": None,
+            "model_max_context_length": None,
+            "context_verification_status": "unverified_runtime",
+            "verification_status": "failed",
+            "warnings": [str(exc)],
+            "remote_check_instructions": _REMOTE_CHECK_HELP,
+        }
+
+    endpoint = _safe_endpoint(base_url)
+    warnings: list[str] = []
+
+    try:
+        installed_names = _model_names()
+    except OllamaUnavailableError as exc:
+        return {
+            "remote_endpoint": endpoint,
+            "model": target_model,
+            "model_available": False,
+            "model_loaded": False,
+            "gpu_status": "unknown",
+            "size_bytes": None,
+            "size_vram_bytes": None,
+            "vram_ratio": None,
+            "configured_num_ctx": configured_ctx,
+            "request_num_ctx": configured_ctx,
+            "runtime_context_length": None,
+            "model_max_context_length": None,
+            "context_verification_status": "unverified_runtime",
+            "verification_status": "failed",
+            "warnings": [str(exc)],
+            "remote_check_instructions": _REMOTE_CHECK_HELP,
+        }
+
+    model_available = _has_model(installed_names, target_model)
+    if not model_available:
+        warnings.append(f"Model '{target_model}' is not installed on {endpoint}.")
+
+    ps_entry = None
+    try:
+        ps_resp = requests.get(f"{base_url}/api/ps", timeout=_lan_timeout(10.0))
+        if ps_resp.status_code == 200:
+            ps_json = ps_resp.json()
+            ps_models = ps_json.get("models") if isinstance(ps_json, dict) else []
+            ps_entry = _model_match_entry(ps_models or [], target_model)
+        else:
+            warnings.append(f"/api/ps returned HTTP {ps_resp.status_code}; loaded runtime state unavailable.")
+    except (requests.RequestException, ValueError, AttributeError) as exc:
+        warnings.append(f"/api/ps query failed ({type(exc).__name__}); loaded runtime state unavailable.")
+
+    show_payload = None
+    if model_available:
+        try:
+            show_resp = requests.post(
+                f"{base_url}/api/show",
+                json={"model": target_model},
+                timeout=_lan_timeout(10.0),
+            )
+            if show_resp.status_code == 200:
+                show_payload = show_resp.json()
+        except (requests.RequestException, ValueError, AttributeError):
+            warnings.append("/api/show metadata query unavailable.")
+
+    gpu_info = classify_gpu_offload(ps_entry)
+    show_meta = _parse_show_metadata(show_payload)
+    req_opts = build_generation_options(model_context_tokens=configured_ctx, base_url=base_url)
+    ctx_info = verify_runtime_context(configured_ctx, ps_entry, show_meta, req_opts)
+    warnings.extend(ctx_info["warnings"])
+
+    gstat = gpu_info["gpu_status"]
+    if gstat == "not_loaded":
+        warnings.append(f"Model '{target_model}' is installed but not currently loaded in /api/ps.")
+    elif gstat == "cpu_only":
+        warnings.append(f"Model '{target_model}' is loaded on CPU only (size_vram=0).")
+    elif gstat == "gpu_partial":
+        warnings.append(
+            f"Model '{target_model}' is only partially offloaded to GPU ({gpu_info['size_vram_bytes']}/{gpu_info['size_bytes']} bytes)."
+        )
+    elif gstat == "unknown":
+        warnings.append("GPU VRAM allocation could not be verified from /api/ps.")
+
+    if not model_available:
+        ver_status = "failed"
+    elif ctx_info["context_verification_status"] == "mismatch":
+        ver_status = "mismatch"
+    elif gstat == "gpu_full" and ctx_info["context_verification_status"] == "verified_runtime":
+        ver_status = "verified"
+    elif gstat in ("cpu_only", "gpu_partial"):
+        ver_status = "degraded"
+    else:
+        ver_status = "unverified"
+
+    needs_help = ver_status in ("failed", "degraded", "unverified", "mismatch")
+    return {
+        "remote_endpoint": endpoint,
+        "installed_models": installed_names,
+        "model": target_model,
+        "model_available": model_available,
+        "model_loaded": gpu_info["model_loaded"],
+        "gpu_status": gstat,
+        "size_bytes": gpu_info["size_bytes"],
+        "size_vram_bytes": gpu_info["size_vram_bytes"],
+        "vram_ratio": gpu_info["vram_ratio"],
+        "configured_num_ctx": ctx_info["configured_num_ctx"],
+        "request_num_ctx": ctx_info["request_num_ctx"],
+        "runtime_context_length": ctx_info["runtime_context_length"],
+        "model_max_context_length": ctx_info["model_max_context_length"],
+        "show_num_ctx": ctx_info["show_num_ctx"],
+        "parameter_size": show_meta.get("parameter_size"),
+        "quantization_level": show_meta.get("quantization_level"),
+        "context_verification_status": ctx_info["context_verification_status"],
+        "verification_status": ver_status,
+        "warnings": warnings,
+        "remote_check_instructions": _REMOTE_CHECK_HELP if needs_help else None,
+    }
+
+
+def preflight_check(required_models: list[str] | None = None, verify_models: bool = True, *, include_diagnostics: bool = False) -> dict:
     """Verify remote GPU Ollama is configured, reachable via GET /api/tags, and has required models."""
     base_url = _resolve_ollama_base_url()
     names = _model_names()
@@ -181,13 +509,16 @@ def preflight_check(required_models: list[str] | None = None, verify_models: boo
                 f"Remote GPU Ollama at {base_url} is reachable but missing required model(s): {', '.join(missing)}. "
                 f"Run `ollama pull {missing[0]}` on your friend's GPU PC. Available: {', '.join(names[:12]) or 'none'}."
             )
-    return {
+    out = {
         "available": True,
         "remote": not validate_loopback_url(base_url),
         "base_url": base_url,
         "installed_models": names,
         "required_models": targets,
     }
+    if include_diagnostics:
+        out["diagnostics"] = diagnose_remote_ollama(settings.generation_model)
+    return out
 
 
 def status():
@@ -200,7 +531,7 @@ def status():
             "available": False,
             "backend": llm_backend,
             "remote": True,
-            "base_url": str(getattr(settings, "ollama_host", "") or getattr(settings, "ollama_base_url", "")),
+            "base_url": _safe_endpoint(str(getattr(settings, "ollama_host", "") or getattr(settings, "ollama_base_url", ""))),
             "generation_model": settings.generation_model,
             "generation_model_available": False,
             "embedding_model": settings.embedding_model,
@@ -235,7 +566,10 @@ def status():
             "embedding_model_available": emb_ok,
         }
     try:
-        names = _model_names()
+        diag = diagnose_remote_ollama(settings.generation_model)
+        if diag["verification_status"] == "failed" and not diag.get("installed_models") and diag.get("warnings"):
+            raise OllamaUnavailableError(diag["warnings"][0])
+        names = diag.get("installed_models") or _model_names()
         if emb_backend == "onnx":
             from pathlib import Path as _P
             ep = str(getattr(settings, "embedding_model_path", "") or "").strip()
@@ -252,13 +586,30 @@ def status():
             "generation_model_available": _has_model(names, settings.generation_model),
             "embedding_model": settings.embedding_model,
             "embedding_model_available": emb_ok,
+            "model_loaded": diag["model_loaded"],
+            "gpu_status": diag["gpu_status"],
+            "vram_allocation": {
+                "size_bytes": diag["size_bytes"],
+                "size_vram_bytes": diag["size_vram_bytes"],
+                "vram_ratio": diag["vram_ratio"],
+            },
+            "effective_context": {
+                "configured_num_ctx": diag["configured_num_ctx"],
+                "request_num_ctx": diag["request_num_ctx"],
+                "runtime_context_length": diag["runtime_context_length"],
+                "model_max_context_length": diag["model_max_context_length"],
+                "status": diag["context_verification_status"],
+            },
+            "verification_status": diag["verification_status"],
+            "warnings": diag["warnings"],
+            "remote_check_instructions": diag["remote_check_instructions"],
         }
     except OllamaUnavailableError as exc:
         return {
             "available": False,
             "backend": "ollama",
             "remote": not validate_loopback_url(base_url),
-            "base_url": base_url,
+            "base_url": _safe_endpoint(base_url),
             "generation_model": settings.generation_model,
             "generation_model_available": False,
             "embedding_model": settings.embedding_model,
@@ -300,6 +651,11 @@ def _request_model(model, endpoint, payload, timeout):
         ) from exc
     except requests.HTTPError as exc:
         detail = exc.response.text[:700] if exc.response is not None else str(exc)
+        low_detail = detail.lower()
+        if any(tok in low_detail for tok in ("context length", "num_ctx", "too many tokens", "prompt too long")):
+            raise OllamaUnavailableError(
+                f"Remote Ollama context error for model '{model}' (MODEL_CONTEXT_TOKENS={settings.model_context_tokens}): {detail}"
+            ) from exc
         raise OllamaUnavailableError(
             f"Remote Ollama returned an HTTP error for model '{model}': {detail}"
         ) from exc
@@ -423,18 +779,14 @@ def generate(prompt, num_predict=None, model=None, format=None, system_prompt=No
     base_url = _resolve_ollama_base_url()
     llm_backend = str(getattr(settings, "llm_backend", "ollama") or "ollama").strip().lower()
     stop_sequences = ["\nANSWER:", "\nQUESTION:", "</EVIDENCE>", "<EVIDENCE>"]
-    options = {
-        "temperature": settings.temperature,
-        "num_ctx": ctx_needed,
-        "repeat_penalty": 1.12,
-        "top_k": 40,
-        "top_p": 0.9,
-        "stop": stop_sequences,
-    }
-    if validate_loopback_url(base_url):
-        options["num_thread"] = max(1, min(int(getattr(settings, "llm_threads", 2) or 2), 2))
-    if cap:
-        options["num_predict"] = max(1, int(cap))
+    options = build_generation_options(num_predict=cap, model_context_tokens=ctx_needed, base_url=base_url)
+    budget = validate_prompt_context_budget(prompt, system_prompt or "", max_output_tokens=cap)
+    if not budget["within_budget"]:
+        logger.warning(
+            "Prompt + output estimate (%d tokens) exceeds MODEL_CONTEXT_TOKENS=%d; remote Ollama may truncate.",
+            budget["estimated_input_tokens"] + budget["output_tokens"],
+            ctx_needed,
+        )
     if llm_backend == "llama_cpp":
         if bool(getattr(settings, "require_remote_ollama", True)):
             raise OllamaUnavailableError(

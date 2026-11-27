@@ -1222,8 +1222,17 @@ def ingest(path: str, content: bytes | None = None, owner_id: str = "local", pro
         _check_archive_limits(permanent, suffix)
         if progress_callback:
             progress_callback("Extraction", 10, "Extracting document text")
+        from app.ingestion.chunk_metadata import (
+            classify_content_type,
+            derive_section_heading,
+            extract_table_metadata,
+            parse_page_number,
+        )
         # Spool extracted blocks and chunks to disk; never retain the full corpus
         # or all chunk records in RAM.
+        current_heading: str | None = None
+        table_counter = 0
+        last_table_meta: dict | None = None
         with extracted_path.with_suffix(".jsonl.tmp").open("w", encoding="utf-8", newline="\n") as extracted_out, \
              spool_path.open("w", encoding="utf-8", newline="\n") as chunks_out:
             for location, block_text in iter_extract(
@@ -1249,10 +1258,15 @@ def ingest(path: str, content: bytes | None = None, owner_id: str = "local", pro
                     extraction_method = "table_extraction"
                 else:
                     extraction_method = "native_parser"
+                page_num = parse_page_number(location)
+                block_heading = derive_section_heading(block_text, prior_heading=current_heading)
+                if block_heading:
+                    current_heading = block_heading
                 extracted_out.write(json.dumps({
                     "evidence_id": block_id, "document_id": document_id,
                     "source_location": location, "source_unit": location,
                     "block_index": block_count - 1, "extraction_method": extraction_method,
+                    "page_number": page_num, "section_heading": block_heading,
                     "text_sha256": block_hash, "char_count": len(block_text), "text": block_text,
                 }, ensure_ascii=False) + "\n")
                 if sample_chars < 100_000:
@@ -1265,12 +1279,55 @@ def ingest(path: str, content: bytes | None = None, owner_id: str = "local", pro
                     evidence_id = hashlib.sha256(
                         f"{document_id}|chunk|{block_id}|{chunk_ordinal}|{chunk_hash}".encode("utf-8")
                     ).hexdigest()
+                    chunk_heading = derive_section_heading(chunk, prior_heading=current_heading)
+                    if chunk_heading:
+                        current_heading = chunk_heading
+                    table_meta = extract_table_metadata(
+                        chunk,
+                        location,
+                        document_id=document_id,
+                        table_counter=table_counter + 1,
+                        section_heading=chunk_heading,
+                    )
+                    if table_meta is not None:
+                        # Support multi-page tables continuing seamlessly with identical column schema
+                        if (
+                            last_table_meta is not None
+                            and table_meta.get("columns") == last_table_meta.get("columns")
+                            and page_num is not None
+                            and last_table_meta.get("page_end") is not None
+                            and page_num == int(last_table_meta["page_end"]) + 1
+                        ):
+                            table_meta["table_id"] = last_table_meta["table_id"]
+                            table_meta["page_start"] = last_table_meta.get("page_start", page_num)
+                            table_meta["page_end"] = page_num
+                            if not table_meta.get("table_title"):
+                                table_meta["table_title"] = last_table_meta.get("table_title")
+                        else:
+                            table_counter += 1
+                        last_table_meta = table_meta
+                    elif page_num is not None:
+                        last_table_meta = None
+                    c_type = classify_content_type(
+                        chunk,
+                        extraction_method=extraction_method,
+                        source_location=location,
+                        table_metadata=table_meta,
+                    )
                     chunks_out.write(json.dumps({
                         "text": chunk, "source_location": location,
                         "source_unit": location, "parent_evidence_id": block_id,
                         "evidence_id": evidence_id, "block_index": block_count - 1,
                         "chunk_ordinal": chunk_ordinal, "chunks_in_block": len(block_chunks),
                         "extraction_method": extraction_method, "text_sha256": chunk_hash,
+                        "document_name": filename,
+                        "page_number": page_num,
+                        "page_start": (table_meta or {}).get("page_start", page_num),
+                        "page_end": (table_meta or {}).get("page_end", page_num),
+                        "section_heading": chunk_heading,
+                        "content_type": c_type,
+                        "table_id": (table_meta or {}).get("table_id"),
+                        "table_metadata": table_meta,
                     }, ensure_ascii=False) + "\n")
                     chunk_count += 1
             extracted_out.flush()
@@ -1285,7 +1342,9 @@ def ingest(path: str, content: bytes | None = None, owner_id: str = "local", pro
         os.replace(extracted_tmp, extracted_path)
 
         from app.ingestion.classify import detect_document_type
+        from app.ingestion.doc_aliases import extract_document_aliases
         classification = detect_document_type("\n".join(sample_parts), filename)
+        document_aliases = extract_document_aliases(sample_parts, filename)
         extraction_audit["blocks_extracted"] = block_count
         extraction_audit["chunks_created"] = chunk_count
         extraction_audit["empty_source_unit_count"] = len(extraction_audit.get("empty_source_units", []))
@@ -1306,6 +1365,7 @@ def ingest(path: str, content: bytes | None = None, owner_id: str = "local", pro
         update_document(document_id, extraction_status="complete",
                         source_metadata={"document_type": classification["type"],
                                          "classification": classification,
+                                         "document_aliases": document_aliases,
                                          "extraction_audit": extraction_audit})
         if progress_callback:
             progress_callback("Indexing", 45, f"Prepared {chunk_count} chunks")
@@ -1320,7 +1380,9 @@ def ingest(path: str, content: bytes | None = None, owner_id: str = "local", pro
                     "id": f"{document_id}:{next_index}",
                     "text": item["text"],
                     "metadata": {"document_id": document_id, "owner_id": owner_id,
-                                 "filename": filename, "source_location": item["source_location"],
+                                 "filename": filename, "document_name": item.get("document_name", filename),
+                                 "chunk_id": f"{document_id}:{next_index}",
+                                 "source_location": item["source_location"],
                                  "source_unit": item.get("source_unit", item["source_location"]),
                                  "evidence_id": item.get("evidence_id"),
                                  "parent_evidence_id": item.get("parent_evidence_id"),
@@ -1329,6 +1391,13 @@ def ingest(path: str, content: bytes | None = None, owner_id: str = "local", pro
                                  "chunks_in_block": item.get("chunks_in_block", 1),
                                  "extraction_method": item.get("extraction_method", "unknown"),
                                  "text_sha256": item.get("text_sha256"),
+                                 "page_number": item.get("page_number"),
+                                 "page_start": item.get("page_start"),
+                                 "page_end": item.get("page_end"),
+                                 "section_heading": item.get("section_heading"),
+                                 "content_type": item.get("content_type", "paragraph"),
+                                 "table_id": item.get("table_id"),
+                                 "table_metadata": item.get("table_metadata"),
                                  "chunk_index": next_index, "document_type": classification["type"]},
                 })
                 next_index += 1

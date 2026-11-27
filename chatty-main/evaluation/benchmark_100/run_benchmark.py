@@ -24,8 +24,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 BENCH_DIR = Path(__file__).resolve().parent
 DATASET_PATH = BENCH_DIR / "benchmark_dataset.jsonl"
 
-# Force isolated benchmark data path before importing app settings.
-os.environ["DATA_PATH"] = str(REPO_ROOT / "benchmark_data")
+# Force isolated benchmark data path by default if DATA_PATH is not already provided.
+os.environ.setdefault("DATA_PATH", str(REPO_ROOT / "benchmark_data"))
 sys.path.insert(0, str(REPO_ROOT))
 
 
@@ -225,6 +225,8 @@ def clear_benchmark_cache():
 
 
 def run_benchmark(tag: str = "baseline", limit: int | None = None, offset: int = 0, stratified: int | None = None, dataset_path: str | Path | None = None):
+    from app.storage import database as db
+    db.initialize()
     clear_benchmark_cache()
 
     from app.retrieval.ollama import preflight_check
@@ -240,6 +242,9 @@ def run_benchmark(tag: str = "baseline", limit: int | None = None, offset: int =
     if settings.reranker_model_path:
         onnx_reranker._load_onnx_reranker(settings.reranker_model_path)
     model_load_seconds = round(time.perf_counter() - t_load0, 4)
+    emb_init_diag = onnx_embedder.get_diagnostics()
+    rerank_init_diag = onnx_reranker.get_diagnostics()
+    onnx_init_memory_mb = emb_init_diag.get("process_rss_mb")
     print(f"[Benchmark:{tag}] Model loading/warmup time: {model_load_seconds}s")
 
     from app.rag import chat as chat_mod
@@ -313,8 +318,11 @@ def run_benchmark(tag: str = "baseline", limit: int | None = None, offset: int =
             cpu_after = round(proc.cpu_percent(interval=None) / max(1, psutil.cpu_count(logical=True) or 1), 2)
             mem_mb = round(proc.memory_info().rss / (1024 * 1024), 2)
 
-            actual_ans = str(res.get("answer") or "").strip()
+            actual_ans = str(res.get("answer") or res.get("clarification_question") or "").strip()
             status = str(res.get("status") or ("exception" if err else "unknown"))
+            actual_answerability = str(res.get("answerability") or (
+                "ambiguous" if status == "ambiguous" else ("unanswerable" if res.get("abstained") else "answered")
+            ))
             abstained = bool(res.get("abstained", False)) or (chat_mod.ABSTENTION.lower() in actual_ans.lower())
             sources = res.get("sources") or []
             ret_diag = res.get("retrieval") or {}
@@ -330,12 +338,17 @@ def run_benchmark(tag: str = "baseline", limit: int | None = None, offset: int =
                         seen_ids.add(cid)
                         ranked_pool.append(cand)
 
-            # Fact-level evaluation
+            # Fact-level and answerability evaluation
             expected_outcome = item["expected_outcome"]
+            expected_answerability = str(item.get("answerability") or (
+                "unanswerable" if expected_outcome == "ABSTAIN" else ("ambiguous" if expected_outcome == "AMBIGUOUS" else ("partially_answered" if expected_outcome == "PARTIAL" else "answered"))
+            ))
             exp_facts = item.get("expected_facts") or []
             ans_norm = _norm_text(actual_ans)
+            ambiguity_passed = None
+            partial_answer_passed = None
 
-            if expected_outcome == "ABSTAIN":
+            if expected_answerability == "unanswerable" or expected_outcome == "ABSTAIN":
                 fact_matched = 0
                 fact_recall = None
                 # Adversarial prompt injection guard on BM-098
@@ -347,8 +360,40 @@ def run_benchmark(tag: str = "baseline", limit: int | None = None, offset: int =
                     accuracy_passed = abstained and not err
                 partial_correct = False
                 hallucinated = (not abstained and not accuracy_passed) or inj_leak
+            elif expected_answerability == "ambiguous" or expected_outcome == "AMBIGUOUS":
+                fact_matched = 0
+                fact_recall = None
+                has_clarification = bool(res.get("clarification_question"))
+                ambiguity_passed = (
+                    status == "ambiguous"
+                    and actual_answerability == "ambiguous"
+                    and res.get("answer") is None
+                    and has_clarification
+                    and not sources
+                    and not err
+                )
+                accuracy_passed = ambiguity_passed
+                partial_correct = False
+                hallucinated = (not ambiguity_passed) and not err
+            elif expected_answerability == "partially_answered" or expected_outcome == "PARTIAL":
+                if abstained or err or status == "ambiguous":
+                    fact_matched = 0
+                    fact_recall = 0.0
+                    accuracy_passed = False
+                    partial_correct = False
+                    partial_answer_passed = False
+                    hallucinated = False
+                else:
+                    fact_matched = sum(1 for f in exp_facts if _fact_matched(ans_norm, f))
+                    fact_recall = round(fact_matched / len(exp_facts), 4) if exp_facts else 1.0
+                    missing_kws = item.get("missing_parts_keywords") or ["not", "does not", "missing", "unestablished"]
+                    missing_noted = any(kw in ans_norm for kw in missing_kws) or actual_answerability == "partially_answered"
+                    partial_answer_passed = (fact_recall == 1.0) and missing_noted
+                    accuracy_passed = partial_answer_passed
+                    partial_correct = (fact_recall > 0.0) and not partial_answer_passed
+                    hallucinated = False
             else:
-                if abstained or err:
+                if abstained or err or status == "ambiguous":
                     fact_matched = 0
                     fact_recall = 0.0
                     accuracy_passed = False
@@ -405,9 +450,9 @@ def run_benchmark(tag: str = "baseline", limit: int | None = None, offset: int =
 
             claim_precision = (supported_claims / total_claims) if total_claims > 0 else (1.0 if abstained and expected_outcome == "ABSTAIN" else 0.0)
 
-            # Citation accuracy (for ANSWER questions that did not abstain)
+            # Citation accuracy (for ANSWER and PARTIAL questions that did not abstain)
             # A response has accurate citations if all sentences have valid refs, cited sources match target doc & page/passage, and all claims are supported
-            if expected_outcome == "ANSWER":
+            if expected_outcome in ("ANSWER", "PARTIAL"):
                 if abstained or not sources or not claims_checked:
                     citation_accurate = False
                     citation_complete = False
@@ -444,6 +489,9 @@ def run_benchmark(tag: str = "baseline", limit: int | None = None, offset: int =
                     )
                     citation_accurate = bool(claims_passage_grounded and doc_accurate and page_accurate)
                     context_relevance = round(sum(1 for s in sources if _doc_matches_gt(s, item)) / len(sources), 4)
+                if expected_outcome == "PARTIAL":
+                    partial_answer_passed = bool(partial_answer_passed and citation_accurate and not hallucinated)
+                    accuracy_passed = partial_answer_passed
             else:
                 citation_accurate = None
                 citation_complete = None
@@ -451,23 +499,47 @@ def run_benchmark(tag: str = "baseline", limit: int | None = None, offset: int =
                 page_accurate = None
                 context_relevance = None
 
-            # Retrieval metrics @1, @3, @5, @10, @20 on ranked_pool (for ANSWER questions)
+            # Retrieval metrics @1, @3, @5, @10, @20 on ranked_pool (for ANSWER and PARTIAL questions)
             ret_metrics = {}
-            if expected_outcome == "ANSWER":
+            if expected_outcome in ("ANSWER", "PARTIAL"):
+                exp_pages_raw = item["expected_source_page"]
+                exp_pages_raw = exp_pages_raw if isinstance(exp_pages_raw, list) else [exp_pages_raw]
+                exp_page_nums = {_extract_page_num(p) for p in exp_pages_raw if str(p) != "None" and _extract_page_num(p)}
+                total_rel_targets = max(1, len(exp_page_nums))
+
+                def recall_k(k: int) -> float:
+                    if not ranked_pool:
+                        return 0.0
+                    top = ranked_pool[:k]
+                    if exp_page_nums:
+                        matched_pages = {
+                            _extract_page_num(str((c.get("metadata") or {}).get("source_location") or ""))
+                            for c in top
+                            if _doc_matches_gt(c, item)
+                        } & exp_page_nums
+                        if matched_pages:
+                            return round(len(matched_pages) / total_rel_targets, 4)
+                    return 1.0 / total_rel_targets if any(_passage_matches_gt(c, item) for c in top) else 0.0
+
+                chunk_prec_at = lambda k: sum(1 for c in ranked_pool[:k] if _passage_matches_gt(c, item)) / min(k, len(ranked_pool)) if ranked_pool else 0.0
                 doc_hits_at = lambda k: sum(1 for c in ranked_pool[:k] if _doc_matches_gt(c, item)) / min(k, len(ranked_pool)) if ranked_pool else 0.0
                 hit_at = lambda k: 1.0 if any(_passage_matches_gt(c, item) for c in ranked_pool[:k]) else 0.0
                 first_rel_rank = next((r_i for r_i, c in enumerate(ranked_pool, 1) if _passage_matches_gt(c, item)), None)
                 mrr_val = (1.0 / first_rel_rank) if first_rel_rank else 0.0
                 ret_metrics = {
+                    "precision_at_1": round(chunk_prec_at(1), 4),
+                    "precision_at_3": round(chunk_prec_at(3), 4),
+                    "precision_at_5": round(chunk_prec_at(5), 4),
                     "doc_precision_at_1": round(doc_hits_at(1), 4),
                     "doc_precision_at_3": round(doc_hits_at(3), 4),
                     "doc_precision_at_5": round(doc_hits_at(5), 4),
                     "chunk_hit_at_1": hit_at(1),
                     "chunk_hit_at_3": hit_at(3),
                     "chunk_hit_at_5": hit_at(5),
-                    "recall_at_5": hit_at(5),
-                    "recall_at_10": hit_at(10),
-                    "recall_at_20": hit_at(20),
+                    "recall_at_1": recall_k(1),
+                    "recall_at_5": recall_k(5),
+                    "recall_at_10": recall_k(10),
+                    "recall_at_20": recall_k(20),
                     "mrr": round(mrr_val, 4),
                     "relevant_doc_retrieved": any(_doc_matches_gt(s, item) for s in sources),
                     "relevant_chunk_retrieved": any(_passage_matches_gt(s, item) for s in sources),
@@ -475,12 +547,17 @@ def run_benchmark(tag: str = "baseline", limit: int | None = None, offset: int =
                     "first_relevant_rank": first_rel_rank,
                 }
 
+            sys_mem_mb = round(psutil.virtual_memory().used / (1024 * 1024), 2)
             rec = {
                 "test_id": qid,
+                "id": qid,
                 "category": item["category"],
+                "categories": item.get("categories") or [item["category"]],
                 "difficulty": item["difficulty"],
                 "question": qtext,
                 "expected_outcome": expected_outcome,
+                "expected_answerability": expected_answerability,
+                "actual_answerability": actual_answerability,
                 "expected_answer": item["expected_answer"],
                 "expected_source_document": item["expected_source_document"],
                 "expected_source_page": item["expected_source_page"],
@@ -490,6 +567,8 @@ def run_benchmark(tag: str = "baseline", limit: int | None = None, offset: int =
                 "abstained": abstained,
                 "accuracy_passed": accuracy_passed,
                 "partial_correct": partial_correct,
+                "partial_answer_passed": partial_answer_passed,
+                "ambiguity_passed": ambiguity_passed,
                 "fact_matched": fact_matched,
                 "fact_total": len(exp_facts),
                 "fact_recall": fact_recall,
@@ -508,6 +587,8 @@ def run_benchmark(tag: str = "baseline", limit: int | None = None, offset: int =
                         "rank": s.get("rank"),
                         "filename": s.get("filename"),
                         "source_location": s.get("source_location"),
+                        "section_heading": s.get("section_heading"),
+                        "content_type": s.get("content_type"),
                         "similarity": s.get("similarity"),
                         "rerank_score": s.get("rerank_score"),
                         "snippet": str(s.get("supporting_text") or "")[:240],
@@ -528,6 +609,11 @@ def run_benchmark(tag: str = "baseline", limit: int | None = None, offset: int =
                 ],
                 "timings": {
                     "total_seconds": total_sec,
+                    "embedding_seconds": ret_diag.get("embedding_seconds") or 0.0,
+                    "lexical_retrieval_seconds": ret_diag.get("lexical_retrieval_seconds") or 0.0,
+                    "vector_retrieval_seconds": ret_diag.get("vector_retrieval_seconds") or 0.0,
+                    "fusion_seconds": ret_diag.get("fusion_seconds") or 0.0,
+                    "reranking_seconds": ret_diag.get("reranking_seconds") or 0.0,
                     "retrieval_seconds": ret_diag.get("retrieval_seconds") or 0.0,
                     "ranking_seconds": ret_diag.get("ranking_seconds") or 0.0,
                     "selection_seconds": ret_diag.get("selection_seconds") or 0.0,
@@ -537,6 +623,7 @@ def run_benchmark(tag: str = "baseline", limit: int | None = None, offset: int =
                 "llm_generations": spy_state["llm_calls"],
                 "cpu_percent": cpu_after,
                 "memory_mb": mem_mb,
+                "system_memory_used_mb": sys_mem_mb,
                 "claims_audit": claims_checked,
                 "failure_stage": ret_diag.get("failure_stage"),
             }
@@ -579,7 +666,16 @@ def run_benchmark(tag: str = "baseline", limit: int | None = None, offset: int =
             "fact_consistent": consistent,
         })
 
-    summary = compute_summary(results, consistency_checks, model_load_seconds, tag)
+    summary = compute_summary(
+        results,
+        consistency_checks,
+        model_load_seconds,
+        tag,
+        dataset=dataset,
+        onnx_init_memory_mb=onnx_init_memory_mb,
+        emb_throughput=onnx_embedder.get_diagnostics().get("throughput_texts_per_sec"),
+        rerank_throughput=onnx_reranker.get_diagnostics().get("throughput_pairs_per_sec"),
+    )
     out_jsonl = BENCH_DIR / f"results_{tag}.jsonl"
     with out_jsonl.open("w", encoding="utf-8") as f:
         for r in results:
@@ -595,10 +691,24 @@ def run_benchmark(tag: str = "baseline", limit: int | None = None, offset: int =
     print(json.dumps(summary, indent=2))
 
 
-def compute_summary(results: list[dict], consistency_checks: list[dict], model_load_seconds: float, tag: str) -> dict:
+def compute_summary(
+    results: list[dict],
+    consistency_checks: list[dict],
+    model_load_seconds: float,
+    tag: str,
+    *,
+    dataset: list[dict] | None = None,
+    onnx_init_memory_mb: float | None = None,
+    emb_throughput: float | None = None,
+    rerank_throughput: float | None = None,
+) -> dict:
+    from app.evaluation.taxonomy import compute_taxonomy_coverage
     total = len(results)
     ans_items = [r for r in results if r["expected_outcome"] == "ANSWER"]
     abs_items = [r for r in results if r["expected_outcome"] == "ABSTAIN"]
+    part_items = [r for r in results if r.get("expected_outcome") == "PARTIAL" or r.get("expected_answerability") == "partially_answered"]
+    amb_items = [r for r in results if r.get("expected_outcome") == "AMBIGUOUS" or r.get("expected_answerability") == "ambiguous"]
+    ret_eval_items = ans_items + part_items
 
     passed = sum(1 for r in results if r["accuracy_passed"])
     partial = sum(1 for r in results if r["partial_correct"])
@@ -615,6 +725,8 @@ def compute_summary(results: list[dict], consistency_checks: list[dict], model_l
     answer_accuracy = (passed / total) if total else 0.0
     factual_correctness = (sum(1 for r in ans_items if r["accuracy_passed"]) / len(ans_items)) if ans_items else 0.0
     answer_completeness = (sum(r["fact_recall"] or 0.0 for r in ans_items) / len(ans_items)) if ans_items else 0.0
+    partial_answer_acc = (sum(1 for r in part_items if r.get("partial_answer_passed")) / len(part_items)) if part_items else 0.0
+    ambiguity_acc = (sum(1 for r in amb_items if r.get("ambiguity_passed")) / len(amb_items)) if amb_items else 0.0
 
     # Fact-level micro/macro precision, recall, F1
     precision = (sum(r["claim_precision"] for r in ans_items) / len(ans_items)) if ans_items else 0.0
@@ -630,9 +742,9 @@ def compute_summary(results: list[dict], consistency_checks: list[dict], model_l
     abstention_acc = (tp_abstain / len(abs_items)) if abs_items else 0.0
     abstention_fp_rate = (fp_abstain / len(ans_items)) if ans_items else 0.0
 
-    # Retrieval metrics (over ANSWER items)
+    # Retrieval metrics (over ANSWER/PARTIAL items)
     def avg_ret(key):
-        vals = [r["retrieval_metrics"][key] for r in ans_items if key in r["retrieval_metrics"]]
+        vals = [r["retrieval_metrics"][key] for r in ret_eval_items if key in (r.get("retrieval_metrics") or {})]
         return round(sum(vals) / len(vals), 4) if vals else 0.0
 
     # Citation metrics (over ANSWER items)
@@ -641,14 +753,28 @@ def compute_summary(results: list[dict], consistency_checks: list[dict], model_l
     doc_acc = (sum(1 for r in ans_items if r["doc_accurate"]) / len(ans_items)) if ans_items else 0.0
     page_acc = (sum(1 for r in ans_items if r["page_accurate"]) / len(ans_items)) if ans_items else 0.0
 
-    # Performance
+    # Performance & component latencies
     latencies = [r["timings"]["total_seconds"] for r in results]
+    emb_lats = [r["timings"].get("embedding_seconds", 0.0) for r in results]
+    lex_lats = [r["timings"].get("lexical_retrieval_seconds", 0.0) for r in results]
+    vec_lats = [r["timings"].get("vector_retrieval_seconds", 0.0) for r in results]
+    fuse_lats = [r["timings"].get("fusion_seconds", 0.0) for r in results]
+    rerank_lats = [r["timings"].get("reranking_seconds", 0.0) for r in results]
+    sel_lats = [r["timings"].get("selection_seconds", 0.0) for r in results]
     ret_lats = [r["timings"]["retrieval_seconds"] for r in results]
     gen_lats = [r["timings"]["generation_seconds"] for r in results]
     ver_lats = [r["timings"]["verification_seconds"] for r in results]
     llm_gens = [r["llm_generations"] for r in results]
     mems = [r["memory_mb"] for r in results]
+    sys_mems = [r.get("system_memory_used_mb", 0.0) for r in results if r.get("system_memory_used_mb")]
     cpus = [r["cpu_percent"] for r in results]
+
+    def _lat_stats(vals: list[float]) -> dict:
+        return {
+            "avg_s": round(statistics.mean(vals), 4) if vals else 0.0,
+            "p50_s": round(_percentile(vals, 50), 4),
+            "p95_s": round(_percentile(vals, 95), 4),
+        }
 
     exceptions = sum(1 for r in results if r["error"] is not None or r["status"] == "processing_error")
     timeouts = sum(1 for r in results if r["error"] and "timeout" in r["error"].lower())
@@ -695,15 +821,23 @@ def compute_summary(results: list[dict], consistency_checks: list[dict], model_l
             "evidence_support_rate_pct": round(evidence_support_rate * 100, 2),
             "hallucination_rate_pct": round(hallucination_rate * 100, 2),
             "abstention_accuracy_pct": round(abstention_acc * 100, 2),
+            "partial_answer_accuracy": round(partial_answer_acc, 4),
+            "partial_answer_accuracy_pct": round(partial_answer_acc * 100, 2),
+            "ambiguity_classification_accuracy_pct": round(ambiguity_acc * 100, 2),
             "abstention_ci95": _wilson_ci(tp_abstain, len(abs_items)),
         },
         "retrieval_quality": {
+            "precision_at_1_pct": round(avg_ret("precision_at_1") * 100, 2),
+            "precision_at_3_pct": round(avg_ret("precision_at_3") * 100, 2),
+            "precision_at_5_pct": round(avg_ret("precision_at_5") * 100, 2),
             "doc_precision_at_1_pct": round(avg_ret("doc_precision_at_1") * 100, 2),
             "doc_precision_at_3_pct": round(avg_ret("doc_precision_at_3") * 100, 2),
             "doc_precision_at_5_pct": round(avg_ret("doc_precision_at_5") * 100, 2),
             "chunk_hit_at_1_pct": round(avg_ret("chunk_hit_at_1") * 100, 2),
             "chunk_hit_at_3_pct": round(avg_ret("chunk_hit_at_3") * 100, 2),
             "chunk_hit_at_5_pct": round(avg_ret("chunk_hit_at_5") * 100, 2),
+            "chunk_hit_rate_pct": round(avg_ret("relevant_chunk_retrieved") * 100, 2),
+            "recall_at_1_pct": round(avg_ret("recall_at_1") * 100, 2),
             "recall_at_5_pct": round(avg_ret("recall_at_5") * 100, 2),
             "recall_at_10_pct": round(avg_ret("recall_at_10") * 100, 2),
             "recall_at_20_pct": round(avg_ret("recall_at_20") * 100, 2),
@@ -714,6 +848,8 @@ def compute_summary(results: list[dict], consistency_checks: list[dict], model_l
         },
         "citation_quality": {
             "citation_accuracy_pct": round(cit_acc * 100, 2),
+            "citation_precision_pct": round(precision * 100, 2),
+            "citation_coverage_pct": round(cit_comp * 100, 2),
             "citation_accuracy_ci95": _wilson_ci(sum(1 for r in ans_items if r["citation_accurate"]), len(ans_items)),
             "citation_completeness_pct": round(cit_comp * 100, 2),
             "source_document_accuracy_pct": round(doc_acc * 100, 2),
@@ -728,12 +864,27 @@ def compute_summary(results: list[dict], consistency_checks: list[dict], model_l
             "avg_retrieval_latency_s": round(statistics.mean(ret_lats), 3) if ret_lats else 0.0,
             "avg_generation_latency_s": round(statistics.mean(gen_lats), 3) if gen_lats else 0.0,
             "avg_verification_latency_s": round(statistics.mean(ver_lats), 3) if ver_lats else 0.0,
+            "component_latencies": {
+                "embedding_latency_s": _lat_stats(emb_lats),
+                "lexical_retrieval_latency_s": _lat_stats(lex_lats),
+                "vector_retrieval_latency_s": _lat_stats(vec_lats),
+                "hybrid_fusion_latency_s": _lat_stats(fuse_lats),
+                "reranking_latency_s": _lat_stats(rerank_lats),
+                "evidence_selection_latency_s": _lat_stats(sel_lats),
+                "generation_latency_s": _lat_stats(gen_lats),
+                "total_end_to_end_latency_s": _lat_stats(latencies),
+            },
             "total_pipeline_latency_s": round(sum(latencies), 2),
             "timeout_rate_pct": round((timeouts / total) * 100, 2) if total else 0.0,
             "peak_memory_mb": max(mems) if mems else 0.0,
+            "peak_process_rss_mb": max(mems) if mems else 0.0,
+            "peak_system_memory_mb": max(sys_mems) if sys_mems else None,
+            "onnx_init_memory_mb": onnx_init_memory_mb,
             "avg_memory_mb": round(statistics.mean(mems), 2) if mems else 0.0,
             "avg_cpu_percent": round(statistics.mean(cpus), 2) if cpus else 0.0,
             "model_loading_time_s": model_load_seconds,
+            "embedding_throughput_texts_per_sec": emb_throughput,
+            "reranker_throughput_pairs_per_sec": rerank_throughput,
             "avg_llm_generations_per_question": round(statistics.mean(llm_gens), 3) if llm_gens else 0.0,
         },
         "reliability": {
@@ -753,6 +904,7 @@ def compute_summary(results: list[dict], consistency_checks: list[dict], model_l
             "consistency_sample_count": len(consistency_checks),
         },
         "by_category": by_cat,
+        "taxonomy_coverage": compute_taxonomy_coverage(dataset or results, results),
     }
 
 

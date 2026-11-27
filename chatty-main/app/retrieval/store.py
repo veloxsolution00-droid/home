@@ -12,6 +12,33 @@ from app.retrieval.ollama import embed, embed_query
 _client = None
 _collection = None
 logger = logging.getLogger(__name__)
+import threading
+_search_tls = threading.local()
+
+
+def _record_search_timing(key: str, seconds: float) -> None:
+    timings = getattr(_search_tls, "timings", None)
+    if not isinstance(timings, dict):
+        timings = {}
+        _search_tls.timings = timings
+    timings[key] = float(timings.get(key, 0.0)) + max(0.0, float(seconds))
+
+
+def reset_last_search_timings() -> None:
+    _search_tls.timings = {
+        "embedding_seconds": 0.0,
+        "vector_retrieval_seconds": 0.0,
+        "lexical_retrieval_seconds": 0.0,
+    }
+
+
+def get_last_search_timings() -> dict[str, float]:
+    timings = getattr(_search_tls, "timings", None) or {}
+    return {
+        "embedding_seconds": round(float(timings.get("embedding_seconds", 0.0)), 6),
+        "vector_retrieval_seconds": round(float(timings.get("vector_retrieval_seconds", 0.0)), 6),
+        "lexical_retrieval_seconds": round(float(timings.get("lexical_retrieval_seconds", 0.0)), 6),
+    }
 
 _LEXICAL_STOP_WORDS = {
     "a", "an", "and", "are", "at", "be", "by", "for", "from", "how", "in",
@@ -147,8 +174,41 @@ def collection():
         )
     return _collection
 
+def _validate_vector_dimensions_for_store(vectors, chroma_collection=None, *, is_query: bool = False) -> None:
+    """Reject incompatible or non-finite embedding vectors before querying or writing ChromaDB."""
+    if not vectors:
+        return
+    from app.retrieval.onnx_embedder import EXPECTED_EMBEDDING_DIMENSION, inspect_chroma_collection_dimension
+
+    dims = {len(v) for v in vectors if isinstance(v, (list, tuple))}
+    if not dims or len(dims) != 1 or next(iter(dims)) <= 0:
+        raise ValueError("Embedding vectors have missing or inconsistent dimensions.")
+    actual_dim = next(iter(dims))
+    for vec in vectors:
+        if any(isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)) for val in vec):
+            raise ValueError("Embedding vector contains non-finite value (NaN/Inf).")
+
+    existing_dim = inspect_chroma_collection_dimension(settings.chroma_path, collection_name=settings.collection_name)
+    if existing_dim is not None and actual_dim != existing_dim:
+        raise ValueError(
+            f"Vector dimension mismatch against ChromaDB collection '{settings.collection_name}': "
+            f"expected={EXPECTED_EMBEDDING_DIMENSION}, actual_model={actual_dim}, existing_collection={existing_dim}. "
+            "Refusing to write or query incompatible vectors."
+        )
+    # Enforce 384-d when using the real ONNX embedder backend unmocked.
+    fn_to_check = embed_query if is_query else embed
+    is_real_embed = getattr(fn_to_check, "__module__", "") == "app.retrieval.ollama"
+    if str(getattr(settings, "embedding_backend", "onnx") or "").strip().lower() == "onnx" and is_real_embed:
+        if actual_dim != EXPECTED_EMBEDDING_DIMENSION:
+            raise ValueError(
+                f"Vector dimension mismatch for ONNX backend: expected={EXPECTED_EMBEDDING_DIMENSION}, "
+                f"actual_model={actual_dim}, existing_collection={existing_dim}."
+            )
+
+
 def add(records, progress_callback=None):
     """Embed and persist chunks in bounded batches, logging stage timings."""
+    from app.ingestion.chunk_metadata import chroma_safe_metadata
     c = collection()
     batch_size = max(1, int(settings.embedding_batch_size))
     total_embed_seconds = 0.0
@@ -162,12 +222,13 @@ def add(records, progress_callback=None):
                               f"Preparing batch {i // batch_size + 1}")
         started = time.perf_counter()
         vectors = embed([x["text"] for x in batch])
+        _validate_vector_dimensions_for_store(vectors, chroma_collection=c)
         total_embed_seconds += time.perf_counter() - started
         started = time.perf_counter()
         c.upsert(ids=[x["id"] for x in batch],
                  documents=[x["text"] for x in batch],
                  embeddings=vectors,
-                 metadatas=[x["metadata"] for x in batch])
+                 metadatas=[chroma_safe_metadata(x.get("metadata") or {}) for x in batch])
         db.index_chunks(batch)
         total_write_seconds += time.perf_counter() - started
         if progress_callback:
@@ -179,8 +240,9 @@ def add(records, progress_callback=None):
         len(records), batch_size, total_embed_seconds, total_write_seconds
     )
 
-def search_dense(question, owner_id="local", limit=None, document_id=None):
+def search_dense(question, owner_id="local", limit=None, document_id=None, section_heading=None, content_type=None):
     """Run the dense Chroma route independently of lexical retrieval."""
+    from app.ingestion.chunk_metadata import normalize_hit_metadata
     try:
         c = collection()
         collection_count = c.count()
@@ -190,7 +252,12 @@ def search_dense(question, owner_id="local", limit=None, document_id=None):
     if not collection_count:
         return []
     try:
+        t_emb0 = time.perf_counter()
         q_vector = embed_query(question)
+        _record_search_timing("embedding_seconds", time.perf_counter() - t_emb0)
+        _validate_vector_dimensions_for_store([q_vector], chroma_collection=c, is_query=True)
+    except ValueError:
+        raise
     except Exception as exc:
         logger.warning(
             "Dense query embedding unavailable; continuing with FTS5: owner=%s reason=%s",
@@ -201,15 +268,21 @@ def search_dense(question, owner_id="local", limit=None, document_id=None):
     wanted = max(1, int(limit or settings.top_k))
     candidate_count = min(max(wanted, wanted * multiplier), collection_count)
     try:
-        where_clause = (
-            {"$and": [{"owner_id": owner_id}, {"document_id": str(document_id)}]}
-            if document_id else {"owner_id": owner_id}
-        )
+        clauses = [{"owner_id": owner_id}]
+        if document_id:
+            clauses.append({"document_id": str(document_id)})
+        if section_heading:
+            clauses.append({"section_heading": str(section_heading)})
+        if content_type:
+            clauses.append({"content_type": str(content_type)})
+        where_clause = {"$and": clauses} if len(clauses) > 1 else clauses[0]
+        t_vec0 = time.perf_counter()
         response = c.query(
             query_embeddings=[q_vector], n_results=candidate_count,
             where=where_clause,
             include=["documents", "metadatas", "distances"],
         )
+        _record_search_timing("vector_retrieval_seconds", time.perf_counter() - t_vec0)
     except Exception as exc:
         logger.warning(
             "Dense Chroma query failed; continuing with FTS5: owner=%s reason=%s",
@@ -227,7 +300,8 @@ def search_dense(question, owner_id="local", limit=None, document_id=None):
         if not document or distance is None:
             continue
         results.append({
-            "id": chunk_id, "text": document, "metadata": metadata or {},
+            "id": chunk_id, "text": document,
+            "metadata": normalize_hit_metadata(metadata or {}, chunk_id=chunk_id),
             "similarity": 1 - float(distance),
             "semantic_similarity": 1 - float(distance),
             "lexical_similarity": None,
@@ -237,34 +311,53 @@ def search_dense(question, owner_id="local", limit=None, document_id=None):
     return results[:wanted] if limit else results
 
 
-def search_keyword(question, owner_id="local", limit=None, document_id=None):
+def search_keyword(question, owner_id="local", limit=None, document_id=None, section_heading=None, content_type=None):
     """Run the SQLite FTS5 route independently; it does not require Chroma/Ollama."""
+    from app.ingestion.chunk_metadata import normalize_hit_metadata
     question_terms = _query_terms(question)
     if not question_terms or float(settings.hybrid_lexical_weight) <= 0:
         return []
     weights, frequencies, _total_chunks = _query_term_stats(question_terms)
     lexical_limit = max(1, int(limit or settings.lexical_candidate_limit))
     results = []
+    t_lex0 = time.perf_counter()
     fts_hits = _fts_candidates(question, question_terms, weights, frequencies, owner_id, lexical_limit)
+    _record_search_timing("lexical_retrieval_seconds", time.perf_counter() - t_lex0)
     if document_id:
         fts_hits = [h for h in fts_hits if str(h.get("document_id") or "") == str(document_id)]
+    if section_heading:
+        sec_l = str(section_heading).strip().lower()
+        fts_hits = [h for h in fts_hits if sec_l in str(h.get("section_heading") or "").lower()]
+    if content_type:
+        ct_l = str(content_type).strip().lower()
+        fts_hits = [h for h in fts_hits if str(h.get("content_type") or "paragraph").lower() == ct_l]
     for rank, fts_hit in enumerate(fts_hits, 1):
         lexical_similarity = _weighted_lexical_similarity(weights, fts_hit["text"])
+        meta = normalize_hit_metadata({
+            "document_id": fts_hit["document_id"],
+            "owner_id": owner_id,
+            "filename": fts_hit["filename"],
+            "document_name": fts_hit.get("document_name") or fts_hit["filename"],
+            "source_location": fts_hit["source_location"],
+            "source_unit": fts_hit.get("source_unit") or fts_hit["source_location"],
+            "evidence_id": fts_hit.get("evidence_id"),
+            "parent_evidence_id": fts_hit.get("parent_evidence_id"),
+            "extraction_method": fts_hit.get("extraction_method"),
+            "block_index": fts_hit.get("block_index"),
+            "chunk_ordinal": fts_hit.get("chunk_ordinal"),
+            "chunks_in_block": fts_hit.get("chunks_in_block"),
+            "text_sha256": fts_hit.get("text_sha256"),
+            "page_number": fts_hit.get("page_number"),
+            "page_start": fts_hit.get("page_start"),
+            "page_end": fts_hit.get("page_end"),
+            "section_heading": fts_hit.get("section_heading"),
+            "content_type": fts_hit.get("content_type"),
+            "table_id": fts_hit.get("table_id"),
+            "table_metadata_json": fts_hit.get("table_metadata_json"),
+        }, chunk_id=fts_hit["chunk_id"])
         results.append({
             "id": fts_hit["chunk_id"], "text": fts_hit["text"],
-            "metadata": {
-                "document_id": fts_hit["document_id"], "owner_id": owner_id,
-                "filename": fts_hit["filename"],
-                "source_location": fts_hit["source_location"],
-                "source_unit": fts_hit.get("source_unit") or fts_hit["source_location"],
-                "evidence_id": fts_hit.get("evidence_id"),
-                "parent_evidence_id": fts_hit.get("parent_evidence_id"),
-                "extraction_method": fts_hit.get("extraction_method"),
-                "block_index": fts_hit.get("block_index"),
-                "chunk_ordinal": fts_hit.get("chunk_ordinal"),
-                "chunks_in_block": fts_hit.get("chunks_in_block"),
-                "text_sha256": fts_hit.get("text_sha256"),
-            },
+            "metadata": meta,
             "similarity": lexical_similarity,
             "semantic_similarity": None,
             "lexical_similarity": lexical_similarity,
@@ -274,11 +367,17 @@ def search_keyword(question, owner_id="local", limit=None, document_id=None):
     return results[:limit] if limit else results
 
 
-def search(question, owner_id="local", document_id=None):
-    """Merge independently generated dense and lexical candidates, optionally scoped to one document."""
+def search(question, owner_id="local", document_id=None, section_heading=None, content_type=None):
+    """Merge independently generated dense and lexical candidates, optionally filtered by doc/section/type."""
     lexical_weight = max(0.0, min(1.0, float(settings.hybrid_lexical_weight)))
-    dense_hits = search_dense(question, owner_id=owner_id, document_id=document_id)
-    keyword_hits = search_keyword(question, owner_id=owner_id, document_id=document_id)
+    dense_hits = search_dense(
+        question, owner_id=owner_id, document_id=document_id,
+        section_heading=section_heading, content_type=content_type,
+    )
+    keyword_hits = search_keyword(
+        question, owner_id=owner_id, document_id=document_id,
+        section_heading=section_heading, content_type=content_type,
+    )
     merged = {}
     question_terms = _query_terms(question)
     weights, _frequencies, _total_chunks = _query_term_stats(question_terms)
@@ -443,6 +542,7 @@ def document_chunk_count(document_id):
 
 def rebuild_fts_for_document(document_id, batch_size=500):
     """Rebuild one document's FTS rows from persisted ChromaDB records."""
+    from app.ingestion.chunk_metadata import normalize_hit_metadata
     c = collection()
     offset = 0
     while True:
@@ -455,7 +555,7 @@ def rebuild_fts_for_document(document_id, batch_size=500):
         for chunk_id, text, metadata in zip(ids, result.get("documents") or [],
                                              result.get("metadatas") or []):
             if text is not None and metadata:
-                records.append({"id": chunk_id, "text": text, "metadata": metadata})
+                records.append({"id": chunk_id, "text": text, "metadata": normalize_hit_metadata(metadata, chunk_id=chunk_id)})
         db.index_chunks(records)
         offset += len(ids)
         if len(ids) < batch_size:
@@ -503,6 +603,7 @@ def backfill_owner_metadata(documents):
 
 def backfill_text_search():
     """Populate FTS for pre-existing ChromaDB chunks after an application update."""
+    from app.ingestion.chunk_metadata import normalize_hit_metadata
     c = collection()
     total = c.count()
     if not total or db.indexed_chunk_count() >= total:
@@ -513,5 +614,5 @@ def backfill_text_search():
         records = []
         for chunk_id, text, metadata in zip(result.get("ids") or [], result.get("documents") or [], result.get("metadatas") or []):
             if text and metadata:
-                records.append({"id": chunk_id, "text": text, "metadata": metadata})
+                records.append({"id": chunk_id, "text": text, "metadata": normalize_hit_metadata(metadata, chunk_id=chunk_id)})
         db.index_chunks(records)

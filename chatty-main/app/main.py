@@ -44,9 +44,20 @@ class ChatRequest(BaseModel):
     response_mode: str = "normal"
     max_tokens: int | None = Field(default=None, ge=1, le=4096)
 
+def _validate_startup_generation_config() -> str | None:
+    """Enforce centralized remote Ollama configuration before starting workers or generation."""
+    from app.core.config import validate_ollama_runtime_config
+    try:
+        return validate_ollama_runtime_config(settings)
+    except ValueError as exc:
+        logger.error("Startup configuration validation failed: %s", exc)
+        raise RuntimeError(f"Invalid Ollama generation configuration: {exc}") from exc
+
+
 def _warm_models():
     """Verify and warm the configured remote Ollama generation (and optional embedding) model."""
     from app.retrieval.ollama import preflight_check, generate, embed
+    _validate_startup_generation_config()
     try:
         preflight_check()
         generate("Reply with one word: ready", num_predict=4)
@@ -54,10 +65,20 @@ def _warm_models():
             embed(["warmup"])
         logger.info("Remote GPU Ollama model warmed at %s", settings.ollama_host or settings.ollama_base_url)
     except Exception:
-        logger.warning("Remote Ollama warm-up skipped (check OLLAMA_HOST / Wi-Fi / remote GPU server)", exc_info=True)
+        logger.warning("Remote Ollama warm-up deferred (network unreachable or model busy)", exc_info=True)
 
 
 def startup_recovery():
+    _validate_startup_generation_config()
+    try:
+        from app.retrieval.onnx_embedder import verify_embedding_compatibility
+        if str(getattr(settings, "embedding_backend", "onnx") or "").strip().lower() == "onnx" and Path(settings.embedding_model_path).exists():
+            verify_embedding_compatibility(settings.embedding_model_path, settings.chroma_path, settings.collection_name)
+    except ValueError as exc:
+        logger.error("Startup embedding compatibility check failed: %s", exc)
+        raise
+    except Exception:
+        logger.debug("Optional startup embedding dimension check deferred", exc_info=True)
     db.initialize()
     # This build is single-user and loopback-only. Preserve all existing records,
     # but normalize old authenticated installs to one local owner so old documents
@@ -524,8 +545,12 @@ def chat(req: ChatRequest):
                 },
                 {
                     "role": "assistant",
-                    "content": result.get("answer", ""),
+                    "content": result.get("answer") or result.get("clarification_question") or "",
+                    "status": result.get("status"),
+                    "answerability": result.get("answerability"),
+                    "clarification_question": result.get("clarification_question"),
                     "sources": result.get("sources", []),
+                    "citations": result.get("citations", result.get("sources", [])),
                     "comparison_markdown": result.get("comparison_markdown"),
                     "claims": result.get("claims"),
                     "confidence": result.get("confidence"),

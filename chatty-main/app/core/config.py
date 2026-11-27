@@ -1,29 +1,63 @@
+import ipaddress
 import os
+import re
 from pathlib import Path
 from typing import Any
-from pydantic_settings import BaseSettings, SettingsConfigDict
 from urllib.parse import urlparse
-import ipaddress
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 _BLOCKED_PORTS = {21, 22, 23, 25, 53, 110, 143, 445}
+_PLACEHOLDER_MARKERS = (
+    "FRIEND_IP",
+    "YOUR_IP",
+    "PLACEHOLDER",
+    "REPLACE_ME",
+    "CHANGEME",
+    "X.X.X.X",
+    "EXAMPLE_IP",
+)
+_HOST_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$", re.I)
 
 
-def _valid_http_port(parsed) -> bool:
-    if parsed.port is None:
-        return True
-    return 1 <= parsed.port <= 65535 and parsed.port not in _BLOCKED_PORTS
+def _valid_http_port(parsed, *, require_explicit: bool = False) -> bool:
+    try:
+        port = parsed.port
+    except ValueError:
+        return False
+    if port is None:
+        return not require_explicit
+    return 1 <= port <= 65535 and port not in _BLOCKED_PORTS
+
+
+def _clean_url_check(url: str) -> bool:
+    raw = str(url or "")
+    if not raw or any(ch.isspace() for ch in raw):
+        return False
+    parsed = urlparse(raw)
+    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+        return False
+    if parsed.path not in ("", "/"):
+        return False
+    netloc_tail = parsed.netloc.rsplit("]", 1)[-1]
+    if ":" in netloc_tail:
+        port_part = netloc_tail.split(":", 1)[1]
+        if not port_part.isdigit():
+            return False
+    return True
 
 
 def validate_loopback_url(url: str) -> bool:
     """Return True only for an HTTP endpoint bound to a loopback host."""
     try:
+        if not _clean_url_check(url):
+            return False
         parsed = urlparse(url)
         if parsed.scheme != "http" or not parsed.hostname or not _valid_http_port(parsed):
             return False
 
         host = parsed.hostname.lower()
-        if host == "localhost":
+        if host == "localhost" or host.endswith(".localhost"):
             return True
 
         return ipaddress.ip_address(host).is_loopback
@@ -34,7 +68,12 @@ def validate_loopback_url(url: str) -> bool:
 
 def is_placeholder_ollama_url(url: str) -> bool:
     raw = str(url or "").strip()
-    return not raw or "<" in raw or ">" in raw or "FRIEND_IP" in raw.upper()
+    if not raw or any(ch in raw for ch in ("<", ">", "{", "}")) or any(ch.isspace() for ch in raw):
+        return True
+    upper = raw.upper()
+    if any(marker in upper for marker in _PLACEHOLDER_MARKERS):
+        return True
+    return False
 
 
 def normalize_ollama_url(url: str) -> str:
@@ -42,10 +81,17 @@ def normalize_ollama_url(url: str) -> str:
     raw = str(url or "").strip().rstrip("/")
     if not raw or is_placeholder_ollama_url(raw):
         return raw
-    if "://" not in raw:
+    if any(ch.isspace() for ch in raw):
+        return raw
+    had_scheme = "://" in raw
+    if not had_scheme:
         raw = f"http://{raw}"
     parsed = urlparse(raw)
-    if parsed.scheme == "http" and parsed.hostname and parsed.port is None and ":" not in parsed.netloc.split("]")[-1]:
+    try:
+        parsed_port = parsed.port
+    except ValueError:
+        return raw
+    if not had_scheme and parsed.scheme == "http" and parsed.hostname and parsed_port is None and ":" not in parsed.netloc.split("]")[-1]:
         return f"http://{parsed.netloc}:11434{parsed.path}".rstrip("/")
     return raw
 
@@ -53,23 +99,28 @@ def normalize_ollama_url(url: str) -> str:
 def is_private_lan_host(host: str) -> bool:
     """True for RFC1918/link-local LAN IPs or .local / single-label LAN hostnames (not loopback)."""
     clean = (host or "").strip().lower().rstrip(".")
-    if not clean or clean in {"localhost", "0.0.0.0"}:
+    if not clean or clean in {"localhost", "0.0.0.0", "::"} or clean.endswith(".localhost"):
         return False
     try:
         ip = ipaddress.ip_address(clean)
         return ip.is_private and not ip.is_loopback and not ip.is_unspecified
     except ValueError:
-        return clean.endswith(".local") or ("." not in clean and all(c.isalnum() or c == "-" for c in clean))
+        if clean.isdigit():
+            return False
+        if clean.endswith(".local"):
+            labels = clean.split(".")
+            return len(labels) >= 2 and all(_HOST_LABEL_RE.match(lbl) and not lbl.isdigit() for lbl in labels[:-1])
+        return "." not in clean and bool(_HOST_LABEL_RE.match(clean))
 
 
 def validate_remote_ollama_url(url: str) -> bool:
-    """Return True only for a plain HTTP endpoint pointing to a non-loopback LAN GPU host."""
+    """Return True only for a plain HTTP endpoint with valid port pointing to a non-loopback LAN GPU host."""
     normalized = normalize_ollama_url(url)
-    if is_placeholder_ollama_url(normalized):
+    if is_placeholder_ollama_url(normalized) or not _clean_url_check(normalized):
         return False
     try:
         parsed = urlparse(normalized)
-        if parsed.scheme != "http" or not parsed.hostname or not _valid_http_port(parsed):
+        if parsed.scheme != "http" or not parsed.hostname or not _valid_http_port(parsed, require_explicit=True):
             return False
         if validate_loopback_url(normalized):
             return False
@@ -82,7 +133,93 @@ def validate_ollama_url(url: str, *, allow_loopback: bool = False) -> bool:
     """Validate configured Ollama URL: strictly LAN GPU by default, loopback only when explicitly opted out."""
     if validate_remote_ollama_url(url):
         return True
-    return bool(allow_loopback and validate_loopback_url(normalize_ollama_url(url)))
+    if not allow_loopback:
+        return False
+    normalized = normalize_ollama_url(url)
+    if not _clean_url_check(normalized):
+        return False
+    parsed = urlparse(normalized)
+    return bool(validate_loopback_url(normalized) and _valid_http_port(parsed, require_explicit=True))
+
+
+def validate_ollama_runtime_config(cfg: Any = None, *, env_host: str | None = None) -> str:
+    """Centralized startup/runtime validator for remote Ollama generation configuration.
+
+    Both ``run.py`` and ``uvicorn app.main:app`` enforce this single rule set.
+    """
+    target = cfg if cfg is not None else settings
+    llm_backend = str(getattr(target, "llm_backend", "ollama") or "").strip().lower()
+    require_remote = bool(getattr(target, "require_remote_ollama", True))
+    raw_env = (env_host if env_host is not None else os.environ.get("OLLAMA_HOST", ""))
+    raw_cfg = str(getattr(target, "ollama_host", "") or "").strip()
+    raw_base = str(getattr(target, "ollama_base_url", "") or "").strip()
+
+    if raw_base and raw_base != raw_cfg:
+        raw = raw_base
+    elif raw_cfg:
+        raw = raw_cfg
+    elif str(raw_env or "").strip():
+        raw = str(raw_env).strip()
+    else:
+        raw = raw_base
+
+    if require_remote and llm_backend != "ollama":
+        raise ValueError(
+            f"Unsupported LLM_BACKEND={llm_backend!r} when REQUIRE_REMOTE_OLLAMA=true. "
+            "Set LLM_BACKEND=ollama and configure OLLAMA_HOST=http://<FRIEND_IP>:11434."
+        )
+
+    if not raw or not str(raw).strip():
+        if require_remote:
+            raise ValueError(
+                "OLLAMA_HOST is empty or whitespace-only while REQUIRE_REMOTE_OLLAMA=true. "
+                "Local localhost/CPU Ollama fallback is disabled. "
+                "Set OLLAMA_HOST=http://<FRIEND_IP>:11434 in .env before starting the server."
+            )
+        return ""
+
+    if is_placeholder_ollama_url(raw):
+        raise ValueError(
+            f"OLLAMA_HOST contains an unconfigured placeholder ({raw!r}). "
+            "Replace it with your friend's remote LAN IP, e.g. OLLAMA_HOST=http://192.168.1.50:11434."
+        )
+
+    normalized = normalize_ollama_url(raw)
+    if validate_loopback_url(normalized) and require_remote:
+        raise ValueError(
+            f"OLLAMA_HOST/OLLAMA_BASE_URL ({normalized}) points to local CPU / loopback address "
+            "(localhost/127.0.0.1/::1), which is forbidden when REQUIRE_REMOTE_OLLAMA=true. "
+            "Set OLLAMA_HOST=http://<FRIEND_IP>:11434 in .env."
+        )
+
+    if not _clean_url_check(normalized):
+        raise ValueError(
+            f"Invalid OLLAMA_HOST format ({raw!r}): whitespace, paths, query strings, credentials, or malformed ports are not allowed. "
+            "Expected format: http://192.168.1.50:11434."
+        )
+
+    parsed = urlparse(normalized)
+    if parsed.scheme != "http":
+        raise ValueError(
+            f"Invalid OLLAMA_HOST URL scheme ({parsed.scheme or 'missing'}): only plain http:// is supported "
+            "(e.g. http://192.168.1.50:11434)."
+        )
+    if not parsed.hostname:
+        raise ValueError(
+            f"Invalid OLLAMA_HOST ({raw!r}): missing hostname/IP. Expected e.g. http://192.168.1.50:11434."
+        )
+    if not _valid_http_port(parsed, require_explicit=True):
+        raise ValueError(
+            f"Missing or invalid port in OLLAMA_HOST ({raw!r}). "
+            "Specify an explicit non-blocked HTTP port such as :11434 (e.g. http://192.168.1.50:11434)."
+        )
+
+    if not validate_ollama_url(normalized, allow_loopback=not require_remote):
+        raise ValueError(
+            f"OLLAMA_HOST ({normalized}) must resolve to a valid private LAN GPU host/IP "
+            "(e.g. http://192.168.1.50:11434)."
+        )
+    return normalized.rstrip("/")
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -285,23 +422,16 @@ class Settings(BaseSettings):
     # INITIALIZATION AND PATH VALIDATION
 
     def model_post_init(self, __context: Any) -> None:
-
         raw_ollama = (self.ollama_host or "").strip() or (self.ollama_base_url or "").strip()
         normalized_ollama = normalize_ollama_url(raw_ollama)
         self.ollama_host = normalized_ollama
         self.ollama_base_url = normalized_ollama
 
-        if normalized_ollama and not is_placeholder_ollama_url(normalized_ollama):
-            if not validate_ollama_url(normalized_ollama, allow_loopback=not self.require_remote_ollama):
-                if validate_loopback_url(normalized_ollama) and self.require_remote_ollama:
-                    raise ValueError(
-                        f"OLLAMA_HOST/OLLAMA_BASE_URL ({normalized_ollama}) points to local CPU (localhost/127.0.0.1). "
-                        "Remote GPU inference is required: set OLLAMA_HOST=http://<FRIEND_IP>:11434 in .env."
-                    )
-                raise ValueError(
-                    "OLLAMA_HOST must use plain HTTP on your friend's private LAN IP/hostname "
-                    "(e.g. http://192.168.1.50:11434)."
-                )
+        if self.require_remote_ollama:
+            self.ollama_host = validate_ollama_runtime_config(self)
+            self.ollama_base_url = self.ollama_host
+        elif normalized_ollama and not validate_ollama_url(normalized_ollama, allow_loopback=True):
+            raise ValueError(f"Invalid OLLAMA_HOST/OLLAMA_BASE_URL ({normalized_ollama!r}).")
 
         configured_data_path = Path(
             self.data_path

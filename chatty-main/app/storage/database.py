@@ -40,6 +40,7 @@ CREATE INDEX IF NOT EXISTS idx_documents_status ON documents(processing_status);
 CREATE TABLE IF NOT EXISTS chunk_provenance (
     chunk_id TEXT PRIMARY KEY,
     document_id TEXT NOT NULL,
+    document_name TEXT,
     evidence_id TEXT,
     parent_evidence_id TEXT,
     source_unit TEXT,
@@ -47,9 +48,28 @@ CREATE TABLE IF NOT EXISTS chunk_provenance (
     block_index INTEGER,
     chunk_ordinal INTEGER,
     chunks_in_block INTEGER,
-    text_sha256 TEXT
+    text_sha256 TEXT,
+    page_number INTEGER,
+    page_start INTEGER,
+    page_end INTEGER,
+    section_heading TEXT,
+    content_type TEXT NOT NULL DEFAULT 'paragraph',
+    table_id TEXT,
+    table_metadata_json TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_chunk_provenance_document ON chunk_provenance(document_id);
+CREATE TABLE IF NOT EXISTS chunk_tables (
+    table_id TEXT PRIMARY KEY,
+    document_id TEXT NOT NULL,
+    chunk_id TEXT NOT NULL,
+    table_title TEXT,
+    page_number INTEGER,
+    page_start INTEGER,
+    page_end INTEGER,
+    columns_json TEXT NOT NULL DEFAULT '[]',
+    rows_json TEXT NOT NULL DEFAULT '[]'
+);
+CREATE INDEX IF NOT EXISTS idx_chunk_tables_document ON chunk_tables(document_id);
 CREATE TABLE IF NOT EXISTS ingestion_jobs (
     job_id TEXT PRIMARY KEY,
     owner_id TEXT NOT NULL,
@@ -155,9 +175,42 @@ def initialize():
         if "progress" not in job_columns:
             conn.execute("ALTER TABLE ingestion_jobs ADD COLUMN progress INTEGER NOT NULL DEFAULT 0")
         if "document_created" not in job_columns:
-            # Existing completed jobs own their associated document; jobs without
-            # a document_id are unaffected. Duplicate uploads set this to 0.
             conn.execute("ALTER TABLE ingestion_jobs ADD COLUMN document_created INTEGER NOT NULL DEFAULT 1")
+        _ensure_provenance_and_tables_schema(conn)
+
+
+def _ensure_provenance_and_tables_schema(conn) -> None:
+    """Safely apply additive schema upgrades for legacy SQLite databases."""
+    prov_columns = {r[1] for r in conn.execute("PRAGMA table_info(chunk_provenance)").fetchall()}
+    prov_migrations = {
+        "document_name": "ALTER TABLE chunk_provenance ADD COLUMN document_name TEXT",
+        "page_number": "ALTER TABLE chunk_provenance ADD COLUMN page_number INTEGER",
+        "page_start": "ALTER TABLE chunk_provenance ADD COLUMN page_start INTEGER",
+        "page_end": "ALTER TABLE chunk_provenance ADD COLUMN page_end INTEGER",
+        "section_heading": "ALTER TABLE chunk_provenance ADD COLUMN section_heading TEXT",
+        "content_type": "ALTER TABLE chunk_provenance ADD COLUMN content_type TEXT NOT NULL DEFAULT 'paragraph'",
+        "table_id": "ALTER TABLE chunk_provenance ADD COLUMN table_id TEXT",
+        "table_metadata_json": "ALTER TABLE chunk_provenance ADD COLUMN table_metadata_json TEXT",
+    }
+    for col_name, ddl in prov_migrations.items():
+        if col_name not in prov_columns:
+            conn.execute(ddl)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS chunk_tables (
+            table_id TEXT PRIMARY KEY,
+            document_id TEXT NOT NULL,
+            chunk_id TEXT NOT NULL,
+            table_title TEXT,
+            page_number INTEGER,
+            page_start INTEGER,
+            page_end INTEGER,
+            columns_json TEXT NOT NULL DEFAULT '[]',
+            rows_json TEXT NOT NULL DEFAULT '[]'
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_chunk_tables_document ON chunk_tables(document_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_chunk_prov_content_type ON chunk_provenance(document_id, content_type)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_chunk_prov_section ON chunk_provenance(document_id, section_heading)")
 
 @contextmanager
 def transaction():
@@ -568,14 +621,34 @@ def requeue_failed_job(job_id, max_pending=None, max_pending_bytes=None):
 
 
 def index_chunks(records):
-    """Mirror searchable chunk text in SQLite FTS5 for exact-term retrieval."""
+    """Mirror searchable chunk text and structured chunk/table metadata in SQLite."""
     if not records:
         return
+    import json
     indexed_vocabulary.cache_clear()
     try:
         with transaction() as conn:
             for record in records:
                 metadata = record.get("metadata", {})
+                table_meta = metadata.get("table_metadata")
+                if isinstance(table_meta, str):
+                    try:
+                        table_meta_obj = json.loads(table_meta)
+                    except ValueError:
+                        table_meta_obj = None
+                    table_meta_json = table_meta
+                elif isinstance(table_meta, dict):
+                    table_meta_obj = table_meta
+                    table_meta_json = json.dumps(table_meta, ensure_ascii=False)
+                else:
+                    table_meta_obj = None
+                    table_meta_json = metadata.get("table_metadata_json")
+                    if isinstance(table_meta_json, str):
+                        try:
+                            table_meta_obj = json.loads(table_meta_json)
+                        except ValueError:
+                            table_meta_obj = None
+                table_id = metadata.get("table_id") or ((table_meta_obj or {}).get("table_id") if isinstance(table_meta_obj, dict) else None)
                 conn.execute("DELETE FROM chunk_search WHERE chunk_id=?", (record["id"],))
                 conn.execute(
                     "INSERT INTO chunk_search(chunk_id,document_id,owner_id,filename,source_location,text) VALUES(?,?,?,?,?,?)",
@@ -584,21 +657,50 @@ def index_chunks(records):
                 )
                 conn.execute(
                     """INSERT INTO chunk_provenance(
-                        chunk_id,document_id,evidence_id,parent_evidence_id,source_unit,
-                        extraction_method,block_index,chunk_ordinal,chunks_in_block,text_sha256
-                    ) VALUES(?,?,?,?,?,?,?,?,?,?)
+                        chunk_id,document_id,document_name,evidence_id,parent_evidence_id,source_unit,
+                        extraction_method,block_index,chunk_ordinal,chunks_in_block,text_sha256,
+                        page_number,page_start,page_end,section_heading,content_type,table_id,table_metadata_json
+                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                     ON CONFLICT(chunk_id) DO UPDATE SET
-                        document_id=excluded.document_id,evidence_id=excluded.evidence_id,
+                        document_id=excluded.document_id,document_name=excluded.document_name,
+                        evidence_id=excluded.evidence_id,
                         parent_evidence_id=excluded.parent_evidence_id,source_unit=excluded.source_unit,
                         extraction_method=excluded.extraction_method,block_index=excluded.block_index,
                         chunk_ordinal=excluded.chunk_ordinal,chunks_in_block=excluded.chunks_in_block,
-                        text_sha256=excluded.text_sha256""",
-                    (record["id"], metadata.get("document_id"), metadata.get("evidence_id"),
+                        text_sha256=excluded.text_sha256,
+                        page_number=excluded.page_number,page_start=excluded.page_start,page_end=excluded.page_end,
+                        section_heading=excluded.section_heading,content_type=excluded.content_type,
+                        table_id=excluded.table_id,table_metadata_json=excluded.table_metadata_json""",
+                    (record["id"], metadata.get("document_id"),
+                     metadata.get("document_name") or metadata.get("filename"),
+                     metadata.get("evidence_id"),
                      metadata.get("parent_evidence_id"), metadata.get("source_unit"),
                      metadata.get("extraction_method"), metadata.get("block_index"),
                      metadata.get("chunk_ordinal"), metadata.get("chunks_in_block"),
-                     metadata.get("text_sha256")),
+                     metadata.get("text_sha256"),
+                     metadata.get("page_number"), metadata.get("page_start") or metadata.get("page_number"),
+                     metadata.get("page_end") or metadata.get("page_number"),
+                     metadata.get("section_heading"), metadata.get("content_type") or "paragraph",
+                     table_id, table_meta_json),
                 )
+                if table_id and isinstance(table_meta_obj, dict):
+                    conn.execute(
+                        """INSERT INTO chunk_tables(
+                            table_id,document_id,chunk_id,table_title,page_number,page_start,page_end,columns_json,rows_json
+                        ) VALUES(?,?,?,?,?,?,?,?,?)
+                        ON CONFLICT(table_id) DO UPDATE SET
+                            document_id=excluded.document_id,chunk_id=excluded.chunk_id,
+                            table_title=excluded.table_title,page_number=excluded.page_number,
+                            page_start=excluded.page_start,page_end=excluded.page_end,
+                            columns_json=excluded.columns_json,rows_json=excluded.rows_json""",
+                        (table_id, metadata.get("document_id"), record["id"],
+                         table_meta_obj.get("table_title"),
+                         table_meta_obj.get("page_number"),
+                         table_meta_obj.get("page_start") or table_meta_obj.get("page_number"),
+                         table_meta_obj.get("page_end") or table_meta_obj.get("page_number"),
+                         json.dumps(table_meta_obj.get("columns") or [], ensure_ascii=False),
+                         json.dumps(table_meta_obj.get("rows") or [], ensure_ascii=False)),
+                    )
     except sqlite3.OperationalError as exc:
         if "chunk_search" not in str(exc) and "fts5" not in str(exc).lower():
             raise
@@ -610,6 +712,7 @@ def remove_indexed_chunks(document_id):
         with transaction() as conn:
             conn.execute("DELETE FROM chunk_search WHERE document_id=?", (document_id,))
             conn.execute("DELETE FROM chunk_provenance WHERE document_id=?", (document_id,))
+            conn.execute("DELETE FROM chunk_tables WHERE document_id=?", (document_id,))
     except sqlite3.OperationalError as exc:
         if "chunk_search" not in str(exc) and "fts5" not in str(exc).lower():
             raise
@@ -619,17 +722,27 @@ def search_indexed_chunks(query, owner_id="local", limit=20):
     """Return exact keyword matches without loading all document text into RAM."""
     if not query:
         return []
+    sql = (
+        "SELECT s.chunk_id,s.document_id,s.filename,s.source_location,s.text,"
+        "p.document_name,p.evidence_id,p.parent_evidence_id,p.source_unit,p.extraction_method,"
+        "p.block_index,p.chunk_ordinal,p.chunks_in_block,p.text_sha256,"
+        "p.page_number,p.page_start,p.page_end,p.section_heading,p.content_type,"
+        "p.table_id,p.table_metadata_json,"
+        "bm25(chunk_search) AS rank "
+        "FROM chunk_search AS s LEFT JOIN chunk_provenance AS p ON p.chunk_id=s.chunk_id "
+        "WHERE chunk_search MATCH ? AND s.owner_id=? ORDER BY rank LIMIT ?"
+    )
     try:
         with connect() as conn:
-            rows = conn.execute(
-                "SELECT s.chunk_id,s.document_id,s.filename,s.source_location,s.text,"
-                "p.evidence_id,p.parent_evidence_id,p.source_unit,p.extraction_method,"
-                "p.block_index,p.chunk_ordinal,p.chunks_in_block,p.text_sha256,"
-                "bm25(chunk_search) AS rank "
-                "FROM chunk_search AS s LEFT JOIN chunk_provenance AS p ON p.chunk_id=s.chunk_id "
-                "WHERE chunk_search MATCH ? AND s.owner_id=? ORDER BY rank LIMIT ?",
-                (query, owner_id, limit),
-            ).fetchall()
+            try:
+                rows = conn.execute(sql, (query, owner_id, limit)).fetchall()
+            except sqlite3.OperationalError as exc:
+                if "no such column" in str(exc).lower():
+                    _ensure_provenance_and_tables_schema(conn)
+                    conn.commit()
+                    rows = conn.execute(sql, (query, owner_id, limit)).fetchall()
+                else:
+                    raise
             return [dict(row) for row in rows]
     except sqlite3.OperationalError as exc:
         if "chunk_search" in str(exc) or "fts5" in str(exc).lower() or "syntax error" in str(exc).lower():

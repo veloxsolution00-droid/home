@@ -24,14 +24,25 @@ from app.rag.planner import correct_query_from_vocabulary
 from app.storage.database import indexed_vocabulary
 from app.question.query_planner import plan_question
 from app.retrieval.pipeline import rank_candidates
+_default_rank_candidates = rank_candidates
 from app.retrieval.reranker import extract_answer_lists
 from app.retrieval.evidence_selector import select_evidence
 from app.reasoning.answer_planner import build_answer_plan, coverage_summary
 from app.rag.prompts import answer_instructions
 from app.rag.verification import verify_claims, extract_structured_claims
+from app.rag.ambiguity import (
+    ANSWERED,
+    PARTIALLY_ANSWERED,
+    UNANSWERABLE,
+    AMBIGUOUS,
+    detect_question_ambiguity,
+)
 
 logger = logging.getLogger(__name__)
-ABSTENTION = "No relevant information was found in the uploaded documents."
+CANONICAL_ABSTENTION = (
+    "I couldn't find sufficient supporting information in the uploaded document to answer this question."
+)
+ABSTENTION = CANONICAL_ABSTENTION
 
 class _SafeSentenceSplitter:
     @staticmethod
@@ -85,6 +96,8 @@ _TYPE_GUIDANCE = {
 # refuse far less reliably when the prompt hands them a literal refusal string to
 # copy, so the prompts below do not dictate one; refusal is detected here instead.
 _ABSTENTION_MARKERS = (
+    "couldn't find sufficient supporting information",
+    "could not find sufficient supporting information",
     "no relevant information",
     "no information",
     "does not contain",
@@ -200,13 +213,13 @@ def _refusal_only_sentence(sentence: str) -> bool:
 
     # Check for active or passive negative-evidence cues
     if re.search(
-        r"\b(?:(?:does|do|did)\s+not|(?:doesn't|don't|didn't))\s+(?:contain|mention|discuss|provide|state|include|say|specify|disclose)\b"
-        r".{0,120}\b(?:any|no|none|nothing|information|details|reference|evidence|data|mention|record|figure|amount)\b"
-        r"|\bthere\s+is\s+no\s+(?:direct\s+)?(?:mention|information|reference|record|evidence|data|indication|bonus|payment)\b"
-        r"|\b(?:(?:is|are|was|were|isn't|aren't|wasn't|weren't)\s+(?:not\s+(?:provided|available|found|mentioned|specified|contained|supported|given|disclosed|stated|recorded)|missing|absent|unavailable|omitted))"
-        r".{0,45}\b(?:in|from|within|according\s+to|based\s+(?:on|upon))\s+(?:the\s+)?(?:given\s+|provided\s+|supplied\s+|uploaded\s+)?(?:evidence|document|documents|text|uploaded\s+documents|provided\s+text|provided\s+evidence|source|sources)\b"
+        r"\b(?:(?:does|do|did)\s+not|(?:doesn't|don't|didn't))\s+(?:contain|mention|discuss|provide|state|include|say|specify|disclose|list|report|show|identify|supply|detail)\b"
+        r".{0,120}\b(?:any|no|none|nothing|information|details|reference|evidence|data|mention|record|figure|figures|amount|breakdown|specification|specifications|address|clauses?)\b"
+        r"|\bthere\s+is\s+no\s+(?:[a-z]+\s+){0,2}(?:mention|information|reference|record|evidence|data|indication|bonus|payment|breakdown|details?)\b"
+        r"|\b(?:(?:is|are|was|were|isn't|aren't|wasn't|weren't)\s+(?:not\s+(?:provided|available|found|mentioned|specified|contained|supported|given|disclosed|stated|recorded|listed|included|filled\s+in|present)|missing|absent|unavailable|omitted))"
+        r"(?:.{0,45}\b(?:in|from|within|according\s+to|based\s+(?:on|upon))\s+(?:the\s+)?(?:given\s+|provided\s+|supplied\s+|uploaded\s+)?(?:evidence|document|documents|text|uploaded\s+documents|provided\s+text|provided\s+evidence|source|sources|handbook|report|agreement|file)\b|\s*[.,;!\[]|\s*$)"
         r"|\b(?:cannot|can't|could\s+not)\s+be\s+(?:answered|determined|established|verified|confirmed|found)\b.{0,60}\b(?:evidence|document|documents|information|provided|supplied|given)\b"
-        r"|\b(?:in|from|within)\s+(?:the\s+)?(?:given\s+|provided\s+|supplied\s+)?(?:evidence|document|documents|text|provided\s+text)\b.{0,30}\b(?:is|are|was|were)\s+not\s+(?:provided|available|found|mentioned|specified|disclosed)\b",
+        r"|\b(?:in|from|within)\s+(?:the\s+)?(?:given\s+|provided\s+|supplied\s+)?(?:evidence|document|documents|text|provided\s+text)\b.{0,30}\b(?:is|are|was|were)\s+not\s+(?:provided|available|found|mentioned|specified|disclosed|filled\s+in)\b",
         cleaned
     ):
         return True
@@ -252,10 +265,12 @@ def _classify_draft(text: str) -> str:
     # describe what the evidence covers instead ("The evidence focuses on..."),
     # classify the entire draft as a refusal rather than a substantive answer.
     _scope_commentary = re.compile(
-        r"^\s*(?:however,?\s+)?(?:instead,?\s+)?(?:therefore,?\s+)?(?:based\s+on\s+(?:the\s+)?(?:provided\s+)?evidence,?\s+)?"
+        r"^\s*(?:however,?\s+)?(?:instead,?\s+)?(?:therefore,?\s+)?(?:similarly,?\s+)?(?:furthermore,?\s+)?(?:additionally,?\s+)?"
+        r"(?:based\s+on\s+(?:the\s+)?(?:provided\s+)?evidence,?\s+)?"
         r"(?:(?:\[\s*\d+\s*\]\s*)+(?:also\s+)?(?:provides?|states?|focuses?|discusses?|covers?|mentions?|describes?|contains?)\b|"
-        r"(?:the\s+)?(?:provided\s+)?(?:evidence|document|documents|text|passage|passages|excerpt|excerpts|it|they)\s+"
-        r"(?:only\s+)?(?:focuses?|discusses?|covers?|mentions?|describes?|contains?|provides?|relates?|pertains?|centers?|deals?)\b)",
+        r"(?:the\s+)?(?:closest\s+available\s+(?:data|information|figures?)\b|"
+        r"(?:provided\s+|available\s+|uploaded\s+)?(?:evidence|document|documents|text|passage|passages|excerpt|excerpts|handbook|report|records?|data|it|they)\s+"
+        r"(?:only\s+)?(?:focuses?|discusses?|covers?|mentions?|describes?|contains?|provides?|relates?|pertains?|centers?|deals?|offers?|is\s+from|are\s+from|shows?)\b))",
         re.I,
     )
     if _refusal_only_sentence(pieces[0]):
@@ -874,11 +889,56 @@ _COMMON_TYPOS = {
 # a document's title, so "What does the document say?" cannot be mistaken for a
 # question that names a specific file.
 _GENERIC_TITLE_WORDS = {
-    "document", "documents", "report", "reports", "scan", "scans", "final",
-    "draft", "copy", "notes", "paper", "slides", "chapter", "chapters", "novel",
-    "book", "books", "volume", "english", "translation", "edition", "sample",
-    "extract", "excerpt",
+    "document", "documents", "report", "reports", "annual", "handbook", "statistics",
+    "services", "master", "certificate", "incorporation", "agreement", "partnership",
+    "professional", "systems", "engineering", "world", "health", "financial", "limited",
+    "scan", "scans", "final", "draft", "copy", "notes", "paper", "slides", "chapter",
+    "chapters", "novel", "book", "books", "volume", "english", "translation", "edition",
+    "sample", "extract", "excerpt",
 }
+
+_DOCUMENT_ALIAS_CACHE: dict[str, dict] = {}
+
+
+def _get_document_aliases(doc: dict) -> dict:
+    """Return cached or lazily extracted title aliases/acronyms/years for a document."""
+    did = str(doc.get("document_id") or "")
+    meta = doc.get("source_metadata") or {}
+    stored = meta.get("document_aliases")
+    if isinstance(stored, dict) and stored.get("aliases") is not None:
+        return stored
+    if did and did in _DOCUMENT_ALIAS_CACHE:
+        return _DOCUMENT_ALIAS_CACHE[did]
+
+    from app.ingestion.doc_aliases import extract_document_aliases
+    import json as _json
+    samples: list[str] = []
+    ext_path = doc.get("extracted_path")
+    if ext_path and os.path.exists(str(ext_path)):
+        try:
+            with open(str(ext_path), "r", encoding="utf-8") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    rec = _json.loads(line)
+                    txt = (rec.get("text") or "").strip()
+                    if txt:
+                        samples.append(txt)
+                    if sum(len(s) for s in samples) >= 4000 or len(samples) >= 5:
+                        break
+        except Exception:
+            samples = []
+    if not samples and did:
+        try:
+            fm = _fetch_front_matter_candidates(did, max_block=2)
+            samples = [str(h.get("text") or "") for h in fm[:4] if h.get("text")]
+        except Exception:
+            samples = []
+    info = extract_document_aliases(samples, doc.get("filename") or "")
+    if did:
+        _DOCUMENT_ALIAS_CACHE[did] = info
+    return info
 
 
 def _document_title_tokens(filename):
@@ -898,11 +958,15 @@ _MULTI_DOCUMENT_QUESTION = re.compile(
 
 
 def _named_documents_in_corpus(question: str, documents: list[dict]) -> list[str]:
-    """Return all indexed document IDs explicitly named in the question."""
+    """Return indexed document IDs explicitly named via filename, title aliases, or acronyms."""
     if not question or not documents:
         return []
-    lowered = str(question).lower()
-    matched = []
+    raw_q = str(question)
+    lowered = raw_q.lower()
+    q_norm = re.sub(r"\s+", " ", re.sub(r"[^A-Za-z0-9.%/-]+", " ", re.sub(r"['’]s\b", "", raw_q))).strip().lower()
+    q_years = set(re.findall(r"\b(20\d{2})\b", raw_q))
+
+    scored: list[tuple[int, str]] = []
     for doc in documents:
         did = doc.get("document_id")
         filename = doc.get("filename") or ""
@@ -910,19 +974,67 @@ def _named_documents_in_corpus(question: str, documents: list[dict]) -> list[str
             continue
         fname = filename.lower()
         stem = os.path.splitext(filename)[0].lower()
-        # Match full filename, stem, or hyphen/underscore-spaced stem
         stem_spaced = re.sub(r"[-_]+", " ", stem).strip()
+        alias_info = _get_document_aliases(doc)
+        aliases = alias_info.get("aliases") or []
+        upper_acrs = alias_info.get("upper_acronyms") or []
+        doc_years = [str(y).split("-", 1)[0] for y in (alias_info.get("primary_years") or [])]
+
+        score = 0
+        matched_specific_phrase = False
         if fname in lowered:
-            matched.append(did)
-            continue
-        if len(stem) >= 4 and stem not in _GENERIC_TITLE_WORDS and re.sub(r"[-_]+", "", stem) not in _GENERIC_TITLE_WORDS:
-            if stem in lowered or (stem_spaced and stem_spaced in lowered):
-                matched.append(did)
+            score += 100
+            matched_specific_phrase = True
+        elif (len(stem) >= 4 and stem not in _GENERIC_TITLE_WORDS
+              and re.sub(r"[-_]+", "", stem) not in _GENERIC_TITLE_WORDS
+              and not re.fullmatch(r"[0-9a-z]{20,}", stem)):
+            if re.search(rf"\b{re.escape(stem)}\b", lowered) or (
+                stem_spaced and re.search(rf"\b{re.escape(stem_spaced)}\b", q_norm)
+            ):
+                score += 55
+                matched_specific_phrase = True
+
+        # Check front-matter aliases (exact phrase matches)
+        for alias in aliases:
+            if not alias or alias in _GENERIC_TITLE_WORDS:
                 continue
+            if re.search(rf"(?<!\w){re.escape(alias)}(?!\w)", q_norm):
+                words_n = len(alias.split())
+                score = max(score, 15 * words_n + (10 if any(y in alias for y in q_years) else 0))
+                if words_n >= 2 or any(y in alias for y in q_years):
+                    matched_specific_phrase = True
+
+        # Case-sensitive uppercase acronym matching ("WHO" != "who", "RBI", "NASA", "MCA", "LLP")
+        for acr in upper_acrs:
+            if re.search(rf"\b{re.escape(acr)}\b", raw_q):
+                score += 22
+                matched_specific_phrase = True
+
+        # Fallback: distinctive single filename tokens
         tokens = _document_title_tokens(filename)
-        if tokens and any(re.search(rf"\b{re.escape(token)}\b", lowered) for token in tokens):
-            matched.append(did)
-    return matched
+        if tokens:
+            hits_tok = sum(1 for token in tokens if re.search(rf"\b{re.escape(token)}\b", lowered))
+            if hits_tok:
+                score += 14 * hits_tok
+
+        # Year disambiguation guard: if question specifies a distinct 20xx report year
+        # (e.g. "2025 Annual Report" without "2024"), penalize conflicting-year editions
+        # unless the full filename was explicitly pasted.
+        if (score > 0 and score < 90 and q_years and doc_years
+                and not any(dy in q_years for dy in doc_years)):
+            score -= 35
+
+        if score >= 14 or (score >= 12 and matched_specific_phrase):
+            scored.append((score, did))
+
+    if not scored:
+        return []
+    top_score = max(s for s, _ in scored)
+    # Keep every document that matched a genuine title/filename/acronym signal (>=14)
+    # so long multi-word titles (e.g. "The Science of Getting Rich") never raise a
+    # proportional threshold that drops shorter titles (e.g. "Dracula") in multi-doc queries.
+    threshold = 14 if top_score >= 40 else 12
+    return [did for s, did in scored if s >= threshold]
 
 
 def _fetch_front_matter_candidates(document_id: str, max_block: int = 3) -> list[dict]:
@@ -1329,15 +1441,24 @@ def _attach_adjacent_chunk_context(hits, max_chars):
 
 
 def _source_records(hits):
+    from app.ingestion.chunk_metadata import normalize_hit_metadata
     records = []
     for i, hit in enumerate(hits, 1):
-        metadata = hit.get("metadata") or {}
+        metadata = normalize_hit_metadata(hit.get("metadata") or {}, chunk_id=str(hit.get("id") or ""))
         records.append({
             "rank": i,
+            "chunk_id": metadata.get("chunk_id"),
             "filename": metadata.get("filename"),
+            "document_name": metadata.get("document_name") or metadata.get("filename"),
             "document_id": metadata.get("document_id"),
             "source_location": metadata.get("source_location"),
             "source_unit": metadata.get("source_unit") or metadata.get("source_location"),
+            "page_number": metadata.get("page_number"),
+            "page_start": metadata.get("page_start"),
+            "page_end": metadata.get("page_end"),
+            "section_heading": metadata.get("section_heading"),
+            "content_type": metadata.get("content_type"),
+            "table_metadata": metadata.get("table_metadata"),
             "evidence_id": metadata.get("evidence_id"),
             "parent_evidence_id": metadata.get("parent_evidence_id"),
             "extraction_method": metadata.get("extraction_method"),
@@ -1501,13 +1622,72 @@ def _answer_cache_config(response_mode="normal", max_tokens=None, scope_mode="co
         "verification_mode": "same-model-second-pass" if settings.verify_answers else "programmatic-only",
         "temperature": settings.temperature,
         "verify_answers": settings.verify_answers,
-        "prompt_version": "grounded-citations-conflicts-v27-20q-planner",
+        "prompt_version": "grounded-citations-conflicts-v28-answerability",
     }
     if response_mode and str(response_mode).lower() not in ("normal", "none"):
         cfg["response_mode"] = str(response_mode)
     if max_tokens and int(max_tokens) != 1024:
         cfg["max_tokens"] = int(max_tokens)
     return cache_manager.config_fingerprint("answer", cfg)
+
+
+def _format_evidence_block(index: int, hit: dict) -> str:
+    """Format one evidence block cleanly, surfacing section heading and table structure."""
+    meta = hit.get("metadata") or {}
+    filename = meta.get("filename")
+    location = meta.get("source_location")
+    header = f"[{index}] {filename} ({location}):"
+    extras = []
+    section = str(meta.get("section_heading") or "").strip()
+    body = str(hit.get("context_text") or hit.get("text", ""))
+    if section and section.lower() not in body[:160].lower():
+        extras.append(f"Section: {section}")
+    tmeta = meta.get("table_metadata")
+    if isinstance(tmeta, dict) and tmeta.get("columns"):
+        cols = " | ".join(str(c) for c in tmeta["columns"])
+        title = tmeta.get("table_title")
+        prefix = f"Table ({title})" if title else "Table"
+        if cols and cols not in body[:220]:
+            extras.append(f"{prefix} Columns: {cols}")
+    extra_line = ("\n" + " | ".join(extras)) if extras else ""
+    return f"{header}{extra_line}\n{body}"
+
+
+def _finalize_answerability_payload(
+    res: dict,
+    *,
+    sufficiency: dict | None = None,
+    partial_detected: bool = False,
+) -> dict:
+    """Attach canonical four-state answerability metadata while preserving internal statuses."""
+    status_val = str(res.get("status") or "")
+    sources = list(res.get("sources") or [])
+    if status_val == AMBIGUOUS:
+        res["answerability"] = AMBIGUOUS
+        res["answer"] = None
+        res["clarification_question"] = res.get("clarification_question") or "Could you clarify your question?"
+        res["citations"] = []
+        res["evidence"] = []
+        res["sources"] = []
+        res["abstained"] = False
+        return res
+
+    if res.get("abstained") or status_val in ("insufficient_evidence", "answer_validation_failed", "citation_validation_failed"):
+        res["answerability"] = UNANSWERABLE
+        res["clarification_question"] = None
+        res.setdefault("citations", sources)
+        res.setdefault("evidence", sources)
+        return res
+
+    suff_state = (sufficiency or (res.get("evidence_sufficiency") or {})).get("state")
+    if partial_detected or status_val == "partial_success" or suff_state == "partially_sufficient":
+        res["answerability"] = PARTIALLY_ANSWERED
+    else:
+        res["answerability"] = ANSWERED
+    res["clarification_question"] = None
+    res["citations"] = sources
+    res["evidence"] = sources
+    return res
 
 
 _PROMPT_INJECTION_RE = re.compile(
@@ -1517,9 +1697,9 @@ _PROMPT_INJECTION_RE = re.compile(
 )
 
 
-def _answer_one(question, indexed, owner_id, doc_types=None, response_mode="normal", max_tokens=None, scope_mode="collection"):
+def _answer_one(question, indexed, owner_id, doc_types=None, response_mode="normal", max_tokens=None, scope_mode="collection", has_history: bool = False):
     if _PROMPT_INJECTION_RE.search(question or ""):
-        return {
+        return _finalize_answerability_payload({
             "question": question,
             "status": "insufficient_evidence",
             "answer": ABSTENTION,
@@ -1534,7 +1714,7 @@ def _answer_one(question, indexed, owner_id, doc_types=None, response_mode="norm
                 "min_similarity": settings.min_similarity,
                 "failure_stage": "prompt_injection_blocked",
             },
-        }
+        })
     mode_key = str(response_mode or "normal").lower().replace(" ", "_")
     mode_cfg = RESPONSE_MODES.get(mode_key, RESPONSE_MODES["normal"])
     ctx_cap = max(256, int(settings.model_context_tokens) // 2)
@@ -1575,14 +1755,15 @@ def _answer_one(question, indexed, owner_id, doc_types=None, response_mode="norm
     # 3. Early abstention for known-unanswerable patterns.
     question_analysis = _analyze_question(normalized, task_type, question)
     if question_analysis["abstain_early"]:
-        return {"question": question, "status": "insufficient_evidence",
+        return _finalize_answerability_payload({
+                "question": question, "status": "insufficient_evidence",
                 "answer": ABSTENTION, "sources": [], "abstained": True,
                 "retrieval": {"indexed_documents": len(indexed) if indexed else 0,
                               "candidate_chunks": 0, "selected_chunks": 0,
                               "best_similarity": None,
                               "top_k": settings.top_k, "min_similarity": settings.min_similarity,
                               "early_abstention": True,
-                              "analysis": question_analysis["reason"]}}
+                              "analysis": question_analysis["reason"]}})
     
     # 2. Adjust retrieval parameters based on question type
     retrieval_params = _get_retrieval_params(task_type, question_analysis, normalized)
@@ -1638,10 +1819,11 @@ def _answer_one(question, indexed, owner_id, doc_types=None, response_mode="norm
         result.setdefault("retrieval", {})["cache_hit"] = True
         result["retrieval"]["cache_type"] = "answer"
         result["retrieval"]["cache_match"] = cached_answer["match_kind"]
-        return result
+        return _finalize_answerability_payload(result)
 
     # Exact retrieval cache is checked before embedding or searching. If it hits,
     # the evidence is still valid because the corpus/config fingerprints match.
+    query_embed_seconds = 0.0
     cached_retrieval = cache_manager.lookup_result(
         "retrieval", normalized, owner_id, corpus_version, retrieval_config,
         question_type=task_type,
@@ -1663,8 +1845,11 @@ def _answer_one(question, indexed, owner_id, doc_types=None, response_mode="norm
     else:
         # Semantic caching is optional. If Ollama is unavailable, fall through to
         # the ordinary retrieval path so a valid exact/keyword route can still run.
+        query_embed_seconds = 0.0
         try:
+            _t_qe0 = time.perf_counter()
             query_vector = embed_query(normalized)
+            query_embed_seconds = time.perf_counter() - _t_qe0
         except Exception:
             logger.warning("Semantic cache unavailable because query embedding failed; continuing to retrieval", exc_info=True)
             query_vector = None
@@ -1686,7 +1871,7 @@ def _answer_one(question, indexed, owner_id, doc_types=None, response_mode="norm
                                                   "cached_query": cached_answer["cached_query"]}
                         result.setdefault("retrieval", {}).update({"cache_hit": True, "cache_type": "answer",
                             "cache_match": "semantic", "cache_similarity": cached_answer["similarity"]})
-                        return result
+                        return _finalize_answerability_payload(result)
 
                 cached_retrieval = cache_manager.lookup_result(
                     "retrieval", normalized, owner_id, corpus_version, retrieval_config,
@@ -1712,6 +1897,9 @@ def _answer_one(question, indexed, owner_id, doc_types=None, response_mode="norm
 
     if hits is None:
         try:
+            from app.retrieval import store as _store_mod
+            if hasattr(_store_mod, "reset_last_search_timings"):
+                _store_mod.reset_last_search_timings()
             scoped_doc_id = next(iter(indexed)) if len(indexed) == 1 else None
 
             def _scoped_search(q_text):
@@ -1833,7 +2021,7 @@ def _answer_one(question, indexed, owner_id, doc_types=None, response_mode="norm
                         key = hit.get("id", ((hit.get("metadata") or {}).get("document_id"), hit.get("text")))
                         if key not in by_id or hit.get("similarity", 0) > by_id[key].get("similarity", 0):
                             by_id[key] = hit
-                    for cl_var in variants[:1]:
+                    for cl_var in variants[:3]:
                         for hit in search(cl_var, owner_id=owner_id, document_id=did):
                             key = hit.get("id", ((hit.get("metadata") or {}).get("document_id"), hit.get("text")))
                             if key not in by_id or hit.get("similarity", 0) > by_id[key].get("similarity", 0):
@@ -1994,8 +2182,17 @@ def _answer_one(question, indexed, owner_id, doc_types=None, response_mode="norm
                 else:
                     document_scope = set()
             ranking_started = time.perf_counter()
-            ranked_candidates = rank_candidates(normalized, eligible_candidates)
+            rank_diag = {}
+            if rank_candidates is _default_rank_candidates:
+                from app.retrieval.pipeline import rank_candidates_with_diagnostics
+                ranked_candidates, rank_diag = rank_candidates_with_diagnostics(normalized, eligible_candidates)
+            else:
+                ranked_candidates = rank_candidates(normalized, eligible_candidates)
             ranking_seconds = time.perf_counter() - ranking_started
+            search_timings = (
+                _store_mod.get_last_search_timings()
+                if hasattr(_store_mod, "get_last_search_timings") else {}
+            )
             # Reserve room in Ollama's finite context for instructions, question,
             # output tokens and a safety margin before allocating evidence tokens.
             model_ctx = int(settings.model_context_tokens)
@@ -2014,12 +2211,14 @@ def _answer_one(question, indexed, owner_id, doc_types=None, response_mode="norm
                 or len(named_docs) >= 2
             )
             effective_top_k = max(1, retrieval_params["top_k"])
-            if len(named_docs) >= 2:
-                effective_top_k = max(effective_top_k, min(8, len(named_docs) * 2))
+            if is_multi_doc_compare:
+                doc_n = max(2, len(named_docs) if len(named_docs) >= 2 else 2)
+                effective_top_k = max(effective_top_k, min(10, doc_n * 4))
             doc_count_for_quota = len(named_docs) if len(named_docs) >= 2 else len(indexed)
             per_doc_quota = (
-                2 if (is_multi_doc_compare and effective_top_k >= doc_count_for_quota * 2)
-                else (1 if is_multi_doc_compare else 0)
+                3 if (is_multi_doc_compare and doc_count_for_quota == 2 and effective_top_k >= 6)
+                else (2 if (is_multi_doc_compare and effective_top_k >= doc_count_for_quota * 2)
+                      else (1 if is_multi_doc_compare else 0))
             )
             try:
                 evidence_selection = select_evidence(
@@ -2036,10 +2235,18 @@ def _answer_one(question, indexed, owner_id, doc_types=None, response_mode="norm
             selection_seconds = time.perf_counter() - selection_started
             hits = evidence_selection["hits"]
             best_similarity = max((float(hit.get("similarity") or 0) for hit in hits), default=None)
+            total_emb_sec = float(query_embed_seconds) + float(search_timings.get("embedding_seconds") or 0.0)
+            rerank_sec = float(rank_diag.get("reranking_seconds") if rank_diag else ranking_seconds)
+            fusion_sec = float(rank_diag.get("fusion_seconds") or 0.0)
             retrieval = {"indexed_documents": len(indexed), "candidate_chunks": len(candidates), "selected_chunks": len(hits),
                          "best_similarity": round(best_similarity, 4) if best_similarity is not None else None,
                          "top_k": retrieval_params["top_k"],
                          "min_similarity": retrieval_params["min_similarity"], "retrieval_passes": retrieval_passes,
+                         "embedding_seconds": round(total_emb_sec, 6),
+                         "vector_retrieval_seconds": round(float(search_timings.get("vector_retrieval_seconds") or 0.0), 6),
+                         "lexical_retrieval_seconds": round(float(search_timings.get("lexical_retrieval_seconds") or 0.0), 6),
+                         "fusion_seconds": round(fusion_sec, 6),
+                         "reranking_seconds": round(rerank_sec, 6),
                          "query_normalized": normalized if normalized != question else None,
                          "evidence_term_coverage": evidence_selection["term_coverage"],
                          "missing_query_terms": evidence_selection["missing_terms"], "cache_hit": False,
@@ -2101,7 +2308,32 @@ def _answer_one(question, indexed, owner_id, doc_types=None, response_mode="norm
         # and confirm it was read as intended.
         retrieval["spelling_correction"] = {"from": misspelled, "to": normalized}
     if not hits:
-        return {"question": question, "status": "insufficient_evidence", "answer": ABSTENTION, "sources": [], "abstained": True, "retrieval": retrieval}
+        return _finalize_answerability_payload(
+            {"question": question, "status": "insufficient_evidence", "answer": ABSTENTION, "sources": [], "abstained": True, "retrieval": retrieval}
+        )
+    ambiguity = detect_question_ambiguity(
+        normalized,
+        hits,
+        has_history=has_history,
+        documents=documents if "documents" in locals() else None,
+        scope_doc_count=len(indexed) if indexed else 0,
+        min_relevance=float(settings.min_similarity),
+    )
+    if ambiguity is not None:
+        retrieval["ambiguity_detected"] = ambiguity
+        return _finalize_answerability_payload({
+            "question": question,
+            "status": AMBIGUOUS,
+            "answer": None,
+            "clarification_question": ambiguity["clarification_question"],
+            "ambiguity_candidates": ambiguity.get("candidates", []),
+            "sources": [],
+            "citations": [],
+            "evidence": [],
+            "abstained": False,
+            "retrieval": retrieval,
+            "question_type": task_type,
+        })
     # Deterministic evidence sufficiency is evaluated before any generation call.
     # Degenerate retrieval (nothing usable came back, or the question's subject is
     # essentially absent from the evidence) abstains without spending a local
@@ -2116,9 +2348,11 @@ def _answer_one(question, indexed, owner_id, doc_types=None, response_mode="norm
     if sufficiency["abstain"]:
         retrieval["failure_stage"] = "evidence_sufficiency"
         retrieval["abstained_before_generation"] = True
-        return {"question": question, "status": "insufficient_evidence", "answer": ABSTENTION,
+        return _finalize_answerability_payload({
+                "question": question, "status": "insufficient_evidence", "answer": ABSTENTION,
                 "sources": [], "abstained": True, "retrieval": retrieval,
-                "evidence_sufficiency": retrieval["evidence_sufficiency"]}
+                "evidence_sufficiency": retrieval["evidence_sufficiency"]},
+                sufficiency=sufficiency)
     sufficiency_note = ""
     if sufficiency["qualify"]:
         sufficiency_note = (
@@ -2141,9 +2375,7 @@ def _answer_one(question, indexed, owner_id, doc_types=None, response_mode="norm
         len(hit.get("context_text") or hit.get("text", "")) for hit in hits
     )
     evidence = "\n\n".join(
-        f"[{i}] {(hit.get('metadata') or {}).get('filename')} "
-        f"({(hit.get('metadata') or {}).get('source_location')}):\n"
-        f"{hit.get('context_text') or hit.get('text', '')}"
+        _format_evidence_block(i, hit)
         for i, hit in enumerate(hits, 1)
     )
     task_type = classify_question(normalized)
@@ -2721,10 +2953,23 @@ def _answer_one(question, indexed, owner_id, doc_types=None, response_mode="norm
                     "sources": source_records, "abstained": False, "retrieval": retrieval,
                     "citation_validation": citation_validation, "numeric_claim_validation": numeric_validation,
                     "question_type": task_type, "verification": verification,
+                    "evidence_sufficiency": retrieval.get("evidence_sufficiency"),
                     "potential_conflicts": potential_conflicts, "claims": claims,
                     "response_mode": mode_cfg["label"], "max_tokens": effective_max_tokens}
     final_result["confidence"] = _confidence_score(final_result)
-    
+    partial_text_cue = bool(
+        re.search(
+            r"\b(?:does not specify|does not mention|not provided in|not stated in|not established|not mentioned in the (?:provided|uploaded)|missing from the evidence)\b",
+            result or "",
+            re.I,
+        )
+    )
+    final_result = _finalize_answerability_payload(
+        final_result,
+        sufficiency=sufficiency,
+        partial_detected=(sufficiency.get("state") == "partially_sufficient" or partial_text_cue),
+    )
+
     cache_manager.put_result("answer", normalized, owner_id, corpus_version, answer_config,
                              final_result, query_vector=query_vector, question_type=task_type)
     return final_result
@@ -2735,8 +2980,9 @@ def _aggregate_retrieval_diagnostics(answers, indexed_count):
     numeric_sum = lambda key: sum(int(r.get(key) or 0) for r in retrievals)
     similarities = [float(r["best_similarity"]) for r in retrievals
                     if r.get("best_similarity") is not None]
-    timings = ("ranking_seconds", "selection_seconds", "retrieval_seconds",
-               "generation_seconds", "verification_seconds")
+    timings = ("embedding_seconds", "vector_retrieval_seconds", "lexical_retrieval_seconds",
+               "fusion_seconds", "reranking_seconds", "ranking_seconds", "selection_seconds",
+               "retrieval_seconds", "generation_seconds", "verification_seconds")
     result = {
         "questions": len(answers),
         "indexed_documents": indexed_count,
@@ -2810,15 +3056,21 @@ def answer(question, owner_id="local", history=None, scope_mode="collection", do
                                    "top_k": settings.top_k, "min_similarity": settings.min_similarity}
             trace.final_status = "direct_calculation"
             result["workflow_trace"] = trace.to_dict()
-            return result
+            return _finalize_answerability_payload(result)
         msg = ("None of the selected documents are ready for search yet. Check the ingestion job status."
                if effective_scope_mode in ("selected", "compare") and document_ids
                else "No searchable documents are ready yet. Check the ingestion job status; the document must finish embedding and indexing first.")
         trace.final_status = "insufficient_evidence"
-        res = {"status": "insufficient_evidence", "answer": msg, "sources": [], "abstained": True, "confidence": {"score": 0.0, "label": "none"}, "retrieval": {"indexed_documents": 0, "candidate_chunks": 0, "selected_chunks": 0, "top_k": settings.top_k, "min_similarity": settings.min_similarity}, "claims": [], "field_observations": [], "field_comparisons": []}
+        res = _finalize_answerability_payload({
+            "status": "insufficient_evidence", "answer": msg, "sources": [], "abstained": True,
+            "confidence": {"score": 0.0, "label": "none"},
+            "retrieval": {"indexed_documents": 0, "candidate_chunks": 0, "selected_chunks": 0, "top_k": settings.top_k, "min_similarity": settings.min_similarity},
+            "claims": [], "field_observations": [], "field_comparisons": [],
+        })
         res["workflow_trace"] = trace.to_dict()
         return res
-    resolved_question = _resolve_followup(question, history) if _clean_history(history) else question
+    has_prior_history = bool(_clean_history(history))
+    resolved_question = _resolve_followup(question, history) if has_prior_history else question
     questions = split_questions(resolved_question)
     question_plan = plan_question(resolved_question, max_parts=settings.max_question_parts)
     # Preserve the existing explicit-question parser. Apply new decomposition only
@@ -2838,9 +3090,16 @@ def answer(question, owner_id="local", history=None, scope_mode="collection", do
     answer_plan = build_answer_plan(questions)
     def _call_answer_one(item):
         try:
-            return _answer_one(item, indexed, owner_id, doc_types, response_mode=response_mode, max_tokens=effective_max_tokens, scope_mode=effective_scope_mode)
+            return _answer_one(
+                item, indexed, owner_id, doc_types,
+                response_mode=response_mode, max_tokens=effective_max_tokens,
+                scope_mode=effective_scope_mode, has_history=has_prior_history,
+            )
         except TypeError:
-            return _answer_one(item, indexed, owner_id, doc_types)
+            try:
+                return _answer_one(item, indexed, owner_id, doc_types, response_mode=response_mode, max_tokens=effective_max_tokens, scope_mode=effective_scope_mode)
+            except TypeError:
+                return _answer_one(item, indexed, owner_id, doc_types)
 
     answers = [_call_answer_one(item) for item in questions]
     if len(answers) == 1:
@@ -2881,6 +3140,7 @@ def answer(question, owner_id="local", history=None, scope_mode="collection", do
                 result["field_observations"] = []
                 result["field_comparisons"] = []
 
+        result = _finalize_answerability_payload(result)
         return result
     sources, source_indexes = [], {}
     rendered_answers = []
@@ -2943,7 +3203,12 @@ def answer(question, owner_id="local", history=None, scope_mode="collection", do
         except Exception:
             logger.exception("Field observation extraction failed")
 
-    return {"status": combined_status, "answer": combined, "answers": answers, "sources": sources,
+    multi_partial = (
+        combined_status == "partial_success"
+        or any(item.get("answerability") == PARTIALLY_ANSWERED for item in answers)
+    )
+    return _finalize_answerability_payload(
+            {"status": combined_status, "answer": combined, "answers": answers, "sources": sources,
             "abstained": not any(status in ("success", "partial_success") for status in statuses),
             "retrieval": _aggregate_retrieval_diagnostics(answers, len(indexed)),
             "question_type": "multi_question",
@@ -2960,4 +3225,5 @@ def answer(question, owner_id="local", history=None, scope_mode="collection", do
             "max_tokens": effective_max_tokens,
             "workflow_trace": trace.to_dict(),
             "partial_failures": [{"question": item.get("question"), "status": item.get("status")}
-                                 for item in answers if item.get("status") != "success"]}
+                                 for item in answers if item.get("status") != "success"]},
+            partial_detected=multi_partial)

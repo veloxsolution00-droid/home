@@ -321,9 +321,13 @@ export default function App() {
       )
 
       // 3. Append assistant response directly to targetSessionId
+      const isAmbiguous = result.status === 'ambiguous' || result.answerability === 'ambiguous'
+      const assistantContent = isAmbiguous
+        ? (result.clarification_question || result.answer || 'Could you please clarify your question?')
+        : (result.answer || 'No answer returned.')
       const assistantMessage = {
         role: 'assistant',
-        content: result.answer || 'No answer returned.',
+        content: assistantContent,
         data: result,
       }
       setSessionMessages(prev => ({

@@ -48,6 +48,17 @@ export default function ChatMessage({ message, theme = 'light' }) {
         <div className="message-content-wrap">
           <div className="message-header">
             <span className="sender-name">{isUser ? 'You' : 'DOC AI'}</span>
+            {!isUser && data.answerability && (
+              <span className={`mode-badge answerability-${data.answerability}`}>
+                {data.answerability === 'partially_answered'
+                  ? 'Partially Answered'
+                  : data.answerability === 'ambiguous'
+                    ? 'Clarification Needed'
+                    : data.answerability === 'unanswerable'
+                      ? 'Not Found'
+                      : 'Answered'}
+              </span>
+            )}
             {!isUser && data.response_seconds != null && (
               <span className="message-metric">· {data.response_seconds}s</span>
             )}

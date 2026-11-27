@@ -186,9 +186,11 @@ def main():
     print("\nLocal UI access is loopback-only; inference uses remote GPU OLLAMA_HOST.")
 
     try:
+        from app.core.config import settings, validate_ollama_runtime_config
         from app.retrieval.ollama import preflight_check
+        validated_host = validate_ollama_runtime_config(settings)
         pf = preflight_check()
-        print(f"Remote GPU Ollama preflight OK: {pf['base_url']} (models verified: {', '.join(pf['required_models'])})")
+        print(f"Remote GPU Ollama preflight OK: {validated_host or pf['base_url']} (models verified: {', '.join(pf['required_models'])})")
     except Exception as exc:
         print(f"\nERROR: {exc}")
         return 1
