@@ -54,24 +54,28 @@ _SENTENCE_SPLIT = _SafeSentenceSplitter()
 RESPONSE_MODES = {
     "normal": {
         "max_tokens": 1024,
+        "chunk_bonus": 0,
         "label": "Normal",
         "description": "Everyday questions and quick answers",
         "style_guidance": "RESPONSE DEPTH & DETAIL: Provide a clear, direct, and complete answer (everyday questions and quick answers). Fully address the question without unnecessary padding.",
     },
     "detailed": {
         "max_tokens": 2048,
+        "chunk_bonus": 2,
         "label": "Detailed",
         "description": "Technical explanations and step-by-step guidance",
         "style_guidance": "RESPONSE DEPTH & DETAIL: Provide a thorough, comprehensive technical explanation with step-by-step guidance. Fully elaborate on all nuances, procedures, and context found in the evidence.",
     },
     "forensic": {
         "max_tokens": 4096,
+        "chunk_bonus": 4,
         "label": "Forensic Investigation",
         "description": "Company investigation, evidence analysis and detailed findings",
         "style_guidance": "RESPONSE DEPTH & DETAIL: Conduct an exhaustive forensic investigation. Catalog all relevant facts, entities, dates, transactions, and evidence points; compare and contrast findings across sources; identify corroborating or conflicting records; and present comprehensive analytical findings.",
     },
     "forensic_investigation": {
         "max_tokens": 4096,
+        "chunk_bonus": 4,
         "label": "Forensic Investigation",
         "description": "Company investigation, evidence analysis and detailed findings",
         "style_guidance": "RESPONSE DEPTH & DETAIL: Conduct an exhaustive forensic investigation. Catalog all relevant facts, entities, dates, transactions, and evidence points; compare and contrast findings across sources; identify corroborating or conflicting records; and present comprehensive analytical findings.",
@@ -1582,8 +1586,8 @@ def _verify_answer(question, evidence, draft, diagnostics=None):
         max_tokens=settings.verify_max_tokens,
     )
 
-def _retrieval_cache_config(scope_mode: str = "collection"):
-    return cache_manager.config_fingerprint("retrieval", {
+def _retrieval_cache_config(scope_mode: str = "collection", response_mode: str = "normal"):
+    cfg = {
         "embedding_model": settings.embedding_model,
         "embedding_backend": getattr(settings, "embedding_backend", "ollama"),
         "reranker_model": settings.reranker_model,
@@ -1601,7 +1605,11 @@ def _retrieval_cache_config(scope_mode: str = "collection"):
         "context_safety_tokens": settings.context_safety_tokens,
         "context_chars_per_token": settings.context_chars_per_token,
         "pipeline_version": "hybrid-rerank-evidence-v9-clean-chunks-scope",
-    })
+    }
+    mode_norm = str(response_mode or "normal").lower().replace(" ", "_")
+    if mode_norm != "normal":
+        cfg["response_mode"] = mode_norm
+    return cache_manager.config_fingerprint("retrieval", cfg)
 
 
 def _safe_generate(prompt, num_predict=None, system_prompt=None):
@@ -1793,9 +1801,12 @@ def _answer_one(question, indexed, owner_id, doc_types=None, response_mode="norm
         documents = []
     corpus_version = cache_manager.corpus_fingerprint(documents, indexed)
     try:
-        retrieval_config = _retrieval_cache_config(scope_mode=scope_mode)
+        retrieval_config = _retrieval_cache_config(scope_mode=scope_mode, response_mode=mode_key)
     except TypeError:
-        retrieval_config = _retrieval_cache_config()
+        try:
+            retrieval_config = _retrieval_cache_config(scope_mode=scope_mode)
+        except TypeError:
+            retrieval_config = _retrieval_cache_config()
     try:
         answer_config = _answer_cache_config(response_mode=mode_cfg["label"], max_tokens=effective_max_tokens, scope_mode=scope_mode)
     except TypeError:
@@ -2210,10 +2221,14 @@ def _answer_one(question, indexed, owner_id, doc_types=None, response_mode="norm
                 ((task_type == "comparison" or scope_mode == "compare") and len(indexed) >= 2)
                 or len(named_docs) >= 2
             )
-            effective_top_k = max(1, retrieval_params["top_k"])
+            mode_chunk_bonus = int(mode_cfg.get("chunk_bonus") or 0)
+            effective_top_k = max(1, retrieval_params["top_k"] + mode_chunk_bonus)
+            if mode_key != "normal":
+                effective_top_k = min(effective_top_k, 12)
             if is_multi_doc_compare:
                 doc_n = max(2, len(named_docs) if len(named_docs) >= 2 else 2)
-                effective_top_k = max(effective_top_k, min(10, doc_n * 4))
+                multi_cap = 12 if mode_key in ("forensic", "forensic_investigation") else 10
+                effective_top_k = max(effective_top_k, min(multi_cap, doc_n * 4 + mode_chunk_bonus))
             doc_count_for_quota = len(named_docs) if len(named_docs) >= 2 else len(indexed)
             per_doc_quota = (
                 3 if (is_multi_doc_compare and doc_count_for_quota == 2 and effective_top_k >= 6)

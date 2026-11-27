@@ -13,7 +13,7 @@ const newId = () => crypto.randomUUID().replaceAll('-', '')
 const isIndexed = d => d.processing_status === 'indexed' && (d.indexing_status || 'complete') === 'complete'
 
 const RESPONSE_MODES = [
-  { id: 'normal', label: 'Normal (1,024 tokens)', badge: '1,024', desc: 'Everyday questions and concise answers' },
+  { id: 'normal', label: 'Normal (480 tokens)', badge: '480', desc: 'Everyday questions and concise answers' },
   { id: 'detailed', label: 'Detailed (2,048 tokens)', badge: '2,048', desc: 'Technical explanations and step-by-step guidance' },
   { id: 'forensic', label: 'Forensic Investigation (4,096 tokens)', badge: '4,096', desc: 'In-depth evidence cross-checking, tables and full audit' },
 ]
@@ -115,6 +115,17 @@ export default function App() {
     () => indexedDocs.reduce((sum, d) => sum + Number(d.chunk_count || 0), 0),
     [indexedDocs]
   )
+
+  const responseModes = useMemo(() => {
+    const rawLimit = Number(health?.limits?.answer_max_tokens || 480)
+    const normalTokens = Math.max(1, Math.min(1024, Number.isFinite(rawLimit) ? rawLimit : 480))
+    const formattedNormal = normalTokens.toLocaleString()
+    return RESPONSE_MODES.map(m =>
+      m.id === 'normal'
+        ? { ...m, label: `Normal (${formattedNormal} tokens)`, badge: formattedNormal }
+        : m
+    )
+  }, [health])
 
   // Default selection to first indexed doc if none selected
   useEffect(() => {
@@ -455,7 +466,7 @@ export default function App() {
                   setScopeMode={setScopeMode}
                   responseMode={responseMode}
                   setResponseMode={setResponseMode}
-                  responseModes={RESPONSE_MODES}
+                  responseModes={responseModes}
                   indexedDocs={indexedDocs}
                   indexedChunks={indexedChunks}
                   activeIds={activeIds}

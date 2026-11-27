@@ -130,7 +130,7 @@ export default function ChatWorkspace({
               <div className="metric-chip">
                 <Gauge size={13} />
                 <span>
-                  {responseModes.find(m => m.id === responseMode)?.badge || '1,024'} Max Tokens
+                  {responseModes.find(m => m.id === responseMode)?.badge || '480'} Max Tokens
                 </span>
               </div>
               <div className="metric-chip">

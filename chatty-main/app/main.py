@@ -233,7 +233,8 @@ def health():
             "sqlite_path": str(settings.sqlite_path), "data_path": str(settings.data_path), "uploads_path": str(settings.uploads_path),
             "extracted_path": str(settings.extracted_path), "jobs_path": str(settings.jobs_path),
             "logs_path": str(settings.logs_path), "limits": {"max_file_mb": settings.max_file_mb,
-            "max_batch_mb": settings.max_batch_mb, "max_upload_files": settings.max_upload_files}}
+            "max_batch_mb": settings.max_batch_mb, "max_upload_files": settings.max_upload_files,
+            "answer_max_tokens": settings.answer_max_tokens}}
 
 def _directory_size_bytes(directory: Path) -> int:
     """Best-effort bounded-by-filesystem accounting for local storage quota."""
