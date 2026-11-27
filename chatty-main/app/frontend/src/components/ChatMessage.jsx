@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { motion } from 'motion/react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import {
@@ -7,9 +8,9 @@ import {
   Copy,
   FileText,
   Gauge,
-  Sparkles,
   AlertTriangle
 } from 'lucide-react'
+import TiltCard from './TiltCard.jsx'
 import logoDark from '../assets/logo_dark.png'
 import logoLight from '../assets/logo_light.png'
 
@@ -21,7 +22,12 @@ export default function ChatMessage({ message, theme = 'light' }) {
   const confidence = data.confidence || {}
 
   return (
-    <div className={`message-item ${isUser ? 'user-message-item' : 'assistant-message-item'}`}>
+    <motion.div
+      className={`message-item ${isUser ? 'user-message-item' : 'assistant-message-item'}`}
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+    >
       <div className="message-inner">
         <div className="message-avatar-wrap">
           {isUser ? (
@@ -99,32 +105,42 @@ export default function ChatMessage({ message, theme = 'light' }) {
                     <span className="count-pill">{sources.length}</span>
                   </summary>
                   <div className="evidence-cards">
-                    {sources.map((s, i) => (
-                      <div className="evidence-card" key={i}>
-                        <div className="evidence-card-header">
-                          <div className="evidence-title">
-                            <span className="evidence-rank">[{s.rank || i + 1}]</span>
-                            <span className="evidence-filename" title={s.filename}>
-                              {s.filename || 'Source Document'}
-                            </span>
+                    {sources.map((s, i) => {
+                      const pct = s.relevance_score != null
+                        ? Math.max(0, Math.min(100, Number(s.relevance_score) * 100))
+                        : null
+                      return (
+                        <TiltCard className="evidence-card" maxTilt={4} key={i}>
+                          <div className="evidence-card-header">
+                            <div className="evidence-title">
+                              <span className="evidence-rank">[{s.rank || i + 1}]</span>
+                              <span className="evidence-filename" title={s.filename}>
+                                {s.filename || 'Source Document'}
+                              </span>
+                            </div>
+                            {pct != null && (
+                              <span className="relevance-score" title="Relevance Score">
+                                {pct.toFixed(0)}% match
+                              </span>
+                            )}
                           </div>
-                          {s.relevance_score != null && (
-                            <span className="relevance-score" title="Relevance Score">
-                              {(Number(s.relevance_score) * 100).toFixed(0)}% match
-                            </span>
+                          {pct != null && (
+                            <div className="evidence-meter-track" aria-hidden="true">
+                              <div className="evidence-meter-fill" style={{ width: `${pct}%` }} />
+                            </div>
                           )}
-                        </div>
-                        <div className="evidence-location">
-                          <FileText size={12} />
-                          <span>{s.source_location || 'Location in document'}</span>
-                        </div>
-                        {s.supporting_text && (
-                          <div className="evidence-snippet">
-                            <p>"{s.supporting_text.trim()}"</p>
+                          <div className="evidence-location">
+                            <FileText size={12} />
+                            <span>{s.source_location || 'Location in document'}</span>
                           </div>
-                        )}
-                      </div>
-                    ))}
+                          {s.supporting_text && (
+                            <div className="evidence-snippet">
+                              <p>"{s.supporting_text.trim()}"</p>
+                            </div>
+                          )}
+                        </TiltCard>
+                      )
+                    })}
                   </div>
                 </details>
               )}
@@ -204,7 +220,7 @@ export default function ChatMessage({ message, theme = 'light' }) {
           )}
         </div>
       </div>
-    </div>
+    </motion.div>
   )
 }
 

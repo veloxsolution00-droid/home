@@ -3,14 +3,14 @@
 Extraction is deterministic and never downloads models or contacts remote services.
 """
 from __future__ import annotations
-import csv, io, json, logging, re, zipfile, os, hashlib, itertools, unicodedata
+import csv, io, json, logging, re, struct, zipfile, os, hashlib, itertools, unicodedata
 from pathlib import Path
 import defusedxml.ElementTree as ElementTree
 
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
-SUPPORTED = {'.xml','.xlsm','.jpg','.webp','.bmp','.csv','.htm','.pptx','.md','.txt','.html','.tiff','.rtf','.yml','.png','.tif','.log','.eml','.json','.ods','.odt','.docx','.jpeg','.pdf','.xlsx','.yaml'}
+SUPPORTED = {'.xml','.xlsm','.jpg','.webp','.bmp','.csv','.htm','.pptx','.md','.txt','.html','.tiff','.rtf','.yml','.png','.tif','.log','.eml','.json','.ods','.odt','.doc','.docx','.jpeg','.pdf','.xlsx','.yaml'}
 
 class NoReadableTextError(ValueError):
     """Raised when a supported file contains no extractable text."""
@@ -378,6 +378,287 @@ def _iter_office_visual_text(source, suffix: str, audit: dict | None = None):
             audit["warnings"].append(f"Could not inspect embedded Office visual assets: {exc}")
 
 
+def _extract_html_text(raw_html: str) -> str:
+    from html.parser import HTMLParser
+
+    class _SimpleHTMLText(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.parts: list[str] = []
+            self.skip_depth = 0
+
+        def handle_starttag(self, tag, attrs):
+            if tag.lower() in ("script", "style", "noscript"):
+                self.skip_depth += 1
+
+        def handle_endtag(self, tag):
+            if tag.lower() in ("script", "style", "noscript") and self.skip_depth:
+                self.skip_depth -= 1
+
+        def handle_data(self, data):
+            if not self.skip_depth and data:
+                self.parts.append(data)
+
+    parser = _SimpleHTMLText()
+    parser.feed(raw_html)
+    parser.close()
+    return "\n".join(line.strip() for line in "".join(parser.parts).splitlines() if line.strip())
+
+
+def _read_ole2_streams(data: bytes) -> dict[str, bytes]:
+    """Read named streams from an MS-CFB (OLE2) binary container without external deps."""
+    if len(data) < 512 or data[:8] != b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":
+        raise ValueError("Not a valid OLE2 compound document.")
+
+    _free_sec = 0xFFFFFFFF
+    _end_sec = 0xFFFFFFFE
+    _max_reg_sec = 0xFFFFFFFA
+
+    sector_shift, mini_sector_shift = struct.unpack_from("<HH", data, 30)
+    if sector_shift not in (9, 12) or mini_sector_shift != 6:
+        raise ValueError("Unsupported OLE2 sector geometry.")
+    sector_size = 1 << sector_shift
+    mini_sector_size = 1 << mini_sector_shift
+
+    first_dir_sector = struct.unpack_from("<I", data, 48)[0]
+    mini_cutoff = struct.unpack_from("<I", data, 56)[0]
+    first_mini_fat_sector = struct.unpack_from("<I", data, 60)[0]
+    num_mini_fat_sectors = struct.unpack_from("<I", data, 64)[0]
+    first_difat_sector = struct.unpack_from("<I", data, 68)[0]
+    num_difat_sectors = struct.unpack_from("<I", data, 72)[0]
+
+    def read_sector(sec_idx: int) -> bytes:
+        offset = (sec_idx + 1) * sector_size
+        if offset < 512 or offset >= len(data):
+            return b""
+        return data[offset : offset + sector_size]
+
+    # Collect FAT sector indices from header DIFAT (109 entries) + extra DIFAT chain
+    fat_sectors = [
+        sec for sec in struct.unpack_from("<109I", data, 76) if sec < _max_reg_sec
+    ]
+    difat_sec = first_difat_sector
+    seen_difat = set()
+    entries_per_sector = (sector_size // 4) - 1
+    while difat_sec < _max_reg_sec and len(seen_difat) < max(1, num_difat_sectors + 1):
+        if difat_sec in seen_difat:
+            break
+        seen_difat.add(difat_sec)
+        sec_bytes = read_sector(difat_sec)
+        if len(sec_bytes) < sector_size:
+            break
+        vals = struct.unpack_from(f"<{sector_size // 4}I", sec_bytes, 0)
+        fat_sectors.extend(s for s in vals[:entries_per_sector] if s < _max_reg_sec)
+        difat_sec = vals[-1]
+
+    fat: list[int] = []
+    for fsec in fat_sectors:
+        sec_bytes = read_sector(fsec)
+        if len(sec_bytes) < sector_size:
+            break
+        fat.extend(struct.unpack_from(f"<{sector_size // 4}I", sec_bytes, 0))
+
+    def read_chain(start_sec: int, max_bytes: int | None = None) -> bytes:
+        if start_sec >= _max_reg_sec or start_sec in (_free_sec, _end_sec):
+            return b""
+        out = bytearray()
+        sec = start_sec
+        seen = set()
+        limit = max(1, len(fat) + 1)
+        while sec < _max_reg_sec and sec not in seen and len(seen) < limit:
+            seen.add(sec)
+            chunk = read_sector(sec)
+            if not chunk:
+                break
+            out.extend(chunk)
+            if max_bytes is not None and len(out) >= max_bytes:
+                return bytes(out[:max_bytes])
+            sec = fat[sec] if sec < len(fat) else _end_sec
+        return bytes(out[:max_bytes]) if max_bytes is not None else bytes(out)
+
+    dir_bytes = read_chain(first_dir_sector)
+    mini_fat_bytes = read_chain(first_mini_fat_sector) if num_mini_fat_sectors else b""
+    mini_fat = list(
+        struct.unpack_from(f"<{len(mini_fat_bytes) // 4}I", mini_fat_bytes, 0)
+    ) if len(mini_fat_bytes) >= 4 else []
+
+    entries = []
+    mini_stream = b""
+    for offset in range(0, len(dir_bytes) - 127, 128):
+        entry = dir_bytes[offset : offset + 128]
+        name_len = struct.unpack_from("<H", entry, 64)[0]
+        obj_type = entry[66]
+        if obj_type == 0 or name_len < 2 or name_len > 64:
+            continue
+        name = entry[: name_len - 2].decode("utf-16-le", errors="ignore")
+        start_sec = struct.unpack_from("<I", entry, 116)[0]
+        size_low = struct.unpack_from("<I", entry, 120)[0]
+        size_high = struct.unpack_from("<I", entry, 124)[0] if sector_size >= 4096 else 0
+        stream_size = size_low | (size_high << 32)
+        if obj_type == 5:
+            mini_stream = read_chain(start_sec, stream_size)
+        elif obj_type == 2 and name in {"WordDocument", "0Table", "1Table"}:
+            entries.append((name, start_sec, stream_size))
+
+    def read_mini_chain(start_sec: int, size: int) -> bytes:
+        if not mini_stream or start_sec >= _max_reg_sec:
+            return b""
+        out = bytearray()
+        sec = start_sec
+        seen = set()
+        limit = max(1, len(mini_fat) + 1)
+        while sec < _max_reg_sec and sec not in seen and len(seen) < limit and len(out) < size:
+            seen.add(sec)
+            off = sec * mini_sector_size
+            if off >= len(mini_stream):
+                break
+            out.extend(mini_stream[off : off + mini_sector_size])
+            sec = mini_fat[sec] if sec < len(mini_fat) else _end_sec
+        return bytes(out[:size])
+
+    streams: dict[str, bytes] = {}
+    for name, start_sec, stream_size in entries:
+        if stream_size == 0:
+            streams[name] = b""
+        elif stream_size < mini_cutoff and mini_stream:
+            streams[name] = read_mini_chain(start_sec, stream_size)
+        else:
+            streams[name] = read_chain(start_sec, stream_size)
+    return streams
+
+
+def _clean_doc_text(raw_text: str) -> str:
+    """Normalize MS-DOC control bytes, tables (\x07), and field codes into clean text."""
+    # Strip Word field instructions (\x13 ... \x14 visible \x15 or \x13 ... \x15)
+    cleaned_chars: list[str] = []
+    field_depth = 0
+    in_result = False
+    for ch in raw_text:
+        if ch == "\x13":
+            field_depth += 1
+            in_result = False
+        elif ch == "\x14" and field_depth > 0:
+            in_result = True
+        elif ch == "\x15" and field_depth > 0:
+            field_depth -= 1
+            in_result = False
+        elif field_depth == 0 or in_result:
+            cleaned_chars.append(ch)
+    text = "".join(cleaned_chars)
+    # Row end is \x07\x07; cell end is single \x07
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = text.replace("\x07\x07", "\n").replace("\x07", " | ")
+    text = text.replace("\x0b", "\n").replace("\x0c", "\n")
+    text = re.sub(r"[\x00-\x08\x0e-\x1f]", "", text)
+    lines = [re.sub(r"\s*\|\s*$", "", line).strip() for line in text.splitlines()]
+    return "\n".join(line for line in lines if line)
+
+
+def _extract_ole2_doc_fallback_text(word_doc: bytes) -> str:
+    """Fallback span extraction for legacy Word formats lacking a modern PlcPcd table."""
+    spans: list[str] = []
+    # Check UTF-16LE runs first, then printable ASCII/Latin runs
+    for m in re.finditer(rb"(?:[\x20-\x7e\r\n\t]\x00){12,}", word_doc):
+        txt = m.group(0).decode("utf-16-le", errors="ignore").strip()
+        if txt:
+            spans.append(txt)
+    if not spans:
+        for m in re.finditer(rb"[\x20-\x7e\r\n\t]{20,}", word_doc):
+            txt = m.group(0).decode("cp1252", errors="ignore").strip()
+            if txt:
+                spans.append(txt)
+    return _clean_doc_text("\n".join(spans))
+
+
+def _extract_legacy_doc_text(data: bytes) -> str:
+    """Extract clean text from legacy .doc variants (OLE2 MS-DOC, RTF, or HTML/XML)."""
+    stripped = data.lstrip()
+    if stripped.startswith(b"\xef\xbb\xbf"):
+        stripped = stripped[3:].lstrip()
+    low_head = stripped[:256].lower()
+
+    if stripped.startswith(b"{\\rtf"):
+        from striprtf.striprtf import rtf_to_text
+        return rtf_to_text(data.decode("utf-8", errors="replace"))
+
+    if low_head.startswith((b"<html", b"<!doctype", b"<?xml", b"<w:worddocument", b"mime-version:")):
+        raw_str = data.decode("utf-8", errors="replace")
+        if low_head.startswith(b"<?xml") or b"<w:worddocument" in low_head:
+            try:
+                root = ElementTree.fromstring(data)
+                return "\n".join(x.strip() for x in root.itertext() if x.strip())
+            except Exception:
+                pass
+        return _extract_html_text(raw_str)
+
+    if not data.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"):
+        raise ValueError("Unsupported or invalid .doc binary format.")
+
+    streams = _read_ole2_streams(data)
+    wd = streams.get("WordDocument")
+    if not wd or len(wd) < 36:
+        raise ValueError("Invalid .doc container: missing WordDocument stream.")
+
+    w_ident, _n_fib = struct.unpack_from("<HH", wd, 0)
+    flags = struct.unpack_from("<H", wd, 10)[0]
+    if flags & 0x0100:
+        raise ValueError("Password-protected/encrypted .doc files are not supported.")
+
+    table_name = "1Table" if (flags & 0x0200) else "0Table"
+    tbl = streams.get(table_name) or streams.get("1Table") or streams.get("0Table") or b""
+
+    if w_ident == 0xA5EC and len(wd) >= 68:
+        csw = struct.unpack_from("<H", wd, 32)[0]
+        off_cslw = 34 + 2 * csw
+        if off_cslw + 2 <= len(wd):
+            cslw = struct.unpack_from("<H", wd, off_cslw)[0]
+            off_lw = off_cslw + 2
+            ccp_text = struct.unpack_from("<I", wd, off_lw + 12)[0] if (off_lw + 16 <= len(wd) and cslw >= 4) else 0
+            off_cb = off_lw + 4 * cslw
+            if off_cb + 2 <= len(wd):
+                cb_rg_fc_lcb = struct.unpack_from("<H", wd, off_cb)[0]
+                fc_clx_off = off_cb + 2 + 33 * 8
+                if cb_rg_fc_lcb > 33 and fc_clx_off + 8 <= len(wd):
+                    fc_clx, lcb_clx = struct.unpack_from("<II", wd, fc_clx_off)
+                    clx = tbl[fc_clx : fc_clx + lcb_clx]
+                    pos = 0
+                    while pos < len(clx):
+                        clxt = clx[pos]
+                        if clxt == 0x01 and pos + 3 <= len(clx):
+                            cb_grpprl = struct.unpack_from("<H", clx, pos + 1)[0]
+                            pos += 3 + cb_grpprl
+                        elif clxt == 0x02 and pos + 5 <= len(clx):
+                            lcb_pcd = struct.unpack_from("<I", clx, pos + 1)[0]
+                            pcd_bytes = clx[pos + 5 : pos + 5 + lcb_pcd]
+                            n_pieces = (len(pcd_bytes) - 4) // 12 if len(pcd_bytes) >= 16 else 0
+                            if n_pieces > 0:
+                                cps = struct.unpack_from(f"<{n_pieces + 1}I", pcd_bytes, 0)
+                                pcd_base = 4 * (n_pieces + 1)
+                                parts: list[str] = []
+                                max_cp = ccp_text if ccp_text > 0 else cps[-1]
+                                for idx in range(n_pieces):
+                                    cp_s = cps[idx]
+                                    cp_e = min(cps[idx + 1], max_cp) if ccp_text > 0 else cps[idx + 1]
+                                    if cp_e <= cp_s:
+                                        continue
+                                    count = cp_e - cp_s
+                                    fc_raw = struct.unpack_from("<I", pcd_bytes, pcd_base + idx * 8 + 2)[0]
+                                    if fc_raw & 0x40000000:
+                                        off = (fc_raw & ~0x40000000) // 2
+                                        parts.append(wd[off : off + count].decode("cp1252", errors="replace"))
+                                    else:
+                                        off = fc_raw & ~0x40000000
+                                        parts.append(wd[off : off + count * 2].decode("utf-16-le", errors="replace"))
+                                extracted = _clean_doc_text("".join(parts))
+                                if extracted:
+                                    return extracted
+                            break
+                        else:
+                            break
+
+    return _extract_ole2_doc_fallback_text(wd)
+
+
 def iter_extract(path: str | Path, content: bytes | None = None, progress_callback=None, audit: dict | None = None):
     """Yield source blocks and optionally populate a machine-readable extraction audit.
 
@@ -414,8 +695,10 @@ def iter_extract(path: str | Path, content: bytes | None = None, progress_callba
                 )
     if suffix not in SUPPORTED:
         raise ValueError(f"Unsupported file extension: {suffix or '(none)'}")
-    if raw is None and suffix in {".docx", ".pptx", ".xlsx", ".xlsm", ".ods", ".odt"}:
-        _check_archive_limits(path, suffix)
+    if raw is None and (suffix in {".docx", ".pptx", ".xlsx", ".xlsm", ".ods", ".odt"} or (
+        suffix == ".doc" and path.is_file() and path.open("rb").read(4) == b"PK\x03\x04"
+    )):
+        _check_archive_limits(path, ".docx" if suffix == ".doc" else suffix)
     if suffix == '.pdf':
         import fitz
         with (fitz.open(stream=raw, filetype='pdf') if raw is not None else fitz.open(path)) as doc:
@@ -536,6 +819,20 @@ def iter_extract(path: str | Path, content: bytes | None = None, progress_callba
                         "PDF pages contain embedded images. OCR was attempted where enabled, but OCR does not interpret visual relationships, charts, or diagrams reliably; inspect the original pages."
                     )
         return
+    if suffix == '.doc':
+        doc_bytes = raw if raw is not None else path.read_bytes()
+        if doc_bytes.startswith(b"PK\x03\x04"):
+            suffix = '.docx'
+            raw = doc_bytes
+        else:
+            if progress_callback:
+                progress_callback("Extraction", 20, "Reading legacy .doc content")
+            text = _extract_legacy_doc_text(doc_bytes)
+            for i, part in enumerate(re.split(r'\n\s*\n', text), 1):
+                b = _block(part, "document" if i == 1 else f"Section {i}")
+                if b:
+                    yield b
+            return
     if suffix == '.docx':
         from docx import Document
         doc = Document(io.BytesIO(raw) if raw is not None else str(path))
@@ -795,7 +1092,13 @@ def _sha256_file(path: Path, block_size: int = 1024 * 1024) -> str:
 
 def _check_archive_limits(path: Path, suffix: str) -> None:
     """Reject archive-based office files whose expanded size is unsafe."""
-    if suffix not in {".docx", ".pptx", ".xlsx", ".xlsm", ".ods", ".odt"}:
+    if suffix == ".doc":
+        if not path.is_file():
+            return
+        with path.open("rb") as stream:
+            if stream.read(4) != b"PK\x03\x04":
+                return
+    elif suffix not in {".docx", ".pptx", ".xlsx", ".xlsm", ".ods", ".odt"}:
         return
     max_bytes = int(settings.max_archive_uncompressed_mb) * 1024 * 1024
     max_ratio = float(settings.max_archive_compression_ratio)

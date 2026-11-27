@@ -6,6 +6,7 @@ import Sidebar from './components/Sidebar.jsx'
 import ChatWorkspace from './components/ChatWorkspace.jsx'
 import DocumentLibrary from './components/DocumentLibrary.jsx'
 import ProcessingQueue from './components/ProcessingQueue.jsx'
+import BackgroundScene from './components/BackgroundScene.jsx'
 import { api } from './lib/api.js'
 
 const newId = () => crypto.randomUUID().replaceAll('-', '')
@@ -18,7 +19,9 @@ const RESPONSE_MODES = [
 ]
 
 export default function App() {
-  const [theme, setTheme] = useState(() => localStorage.getItem('doc_ai_theme') || 'light')
+  const [theme, setTheme] = useState(
+    () => localStorage.getItem('doc_ai_theme_v3') || 'dark'
+  )
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false)
   const [mobileNav, setMobileNav] = useState(false)
   const [page, setPage] = useState('chat')
@@ -49,6 +52,7 @@ export default function App() {
 
   // Synchronize theme to document body
   useEffect(() => {
+    localStorage.setItem('doc_ai_theme_v3', theme)
     localStorage.setItem('doc_ai_theme', theme)
     document.documentElement.className = theme === 'dark' ? 'theme-dark' : 'theme-light'
   }, [theme])
@@ -379,6 +383,7 @@ export default function App() {
 
   return (
     <div className={`app-root theme-${theme}`}>
+      <BackgroundScene theme={theme} />
       <input
         ref={fileInputRef}
         type="file"
@@ -458,6 +463,7 @@ export default function App() {
                       prev.includes(docId) ? prev.filter(x => x !== docId) : [...prev, docId]
                     )
                   }}
+                  onUploadClick={() => fileInputRef.current?.click()}
                   theme={theme}
                 />
               </motion.div>

@@ -146,7 +146,7 @@ def favicon():
 @app.get("/")
 def root(request: Request):
     if (_DIST_DIR / "index.html").exists():
-        return FileResponse(str(_DIST_DIR / "index.html"))
+        return FileResponse(str(_DIST_DIR / "index.html"), headers={"Cache-Control": "no-cache"})
     return {"app": app.title, "docs": "/docs", "health": "/health", "mode": "local-single-user"}
 
 @app.get("/health")

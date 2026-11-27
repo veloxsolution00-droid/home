@@ -5,7 +5,8 @@ import {
   ShieldCheck,
   HardDrive,
   BookOpen,
-  AlertCircle
+  AlertCircle,
+  Paperclip
 } from 'lucide-react'
 
 export default function Composer({
@@ -23,6 +24,7 @@ export default function Composer({
   activeIds,
   onSelectDoc,
   onToggleCompareDoc,
+  onUploadClick,
 }) {
   const textareaRef = useRef(null)
 
@@ -173,6 +175,17 @@ export default function Composer({
           </div>
 
           <div className="composer-actions">
+            {onUploadClick && (
+              <button
+                type="button"
+                className="action-btn attach-action-btn"
+                onClick={onUploadClick}
+                title="Add documents to library"
+                aria-label="Add documents"
+              >
+                <Paperclip size={15} />
+              </button>
+            )}
             <button
               type="submit"
               className="action-btn send-action-btn"

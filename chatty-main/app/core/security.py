@@ -110,6 +110,18 @@ def validate_file_content(filename: str, header_bytes: bytes) -> tuple[bool, str
         if not (header_bytes.startswith(b"RIFF") and b"WEBP" in header_bytes[:16]):
             return False, f"{filename}: file content does not match expected WebP format signature."
 
+    elif suffix == ".doc":
+        stripped = header_bytes.lstrip()
+        if stripped.startswith(b"\xef\xbb\xbf"):
+            stripped = stripped[3:].lstrip()
+        low_head = stripped[:256].lower()
+        is_ole2 = header_bytes.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")
+        is_rtf = stripped.startswith(b"{\\rtf")
+        is_zip_docx = header_bytes.startswith(b"PK\x03\x04")
+        is_markup_doc = low_head.startswith((b"<html", b"<!doctype", b"<?xml", b"<w:worddocument", b"mime-version:"))
+        if not (is_ole2 or is_rtf or is_zip_docx or is_markup_doc):
+            return False, f"{filename}: file content does not match expected .doc format signature."
+
     # 3. For text formats (.txt, .md, .csv, .tsv, .tab, .log, .yaml, .yml, .json, .jsonl, .ndjson, .xml, .html, .htm, .eml, .sql, .conf, .ini, .cfg, .env, .rst, .tex)
     elif suffix in {".txt", ".md", ".csv", ".tsv", ".tab", ".log", ".yaml", ".yml", ".json", ".jsonl", ".ndjson", ".xml", ".html", ".htm", ".eml", ".sql", ".conf", ".ini", ".cfg", ".env", ".rst", ".tex"}:
         # Check for excessive binary null bytes (null byte ratio > 10% indicates binary masquerading as text)

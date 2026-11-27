@@ -1,15 +1,21 @@
 import { useRef, useEffect } from 'react'
+import { motion } from 'motion/react'
 import {
   BookOpen,
   Zap,
   Gauge,
   ShieldCheck,
   Sparkles,
-  Square
+  Square,
+  ArrowUpRight,
+  GitCompare,
+  FileSearch,
+  ListChecks
 } from 'lucide-react'
 import Orb from './Orb.jsx'
 import ChatMessage from './ChatMessage.jsx'
 import Composer from './Composer.jsx'
+import TiltCard from './TiltCard.jsx'
 import logoDark from '../assets/logo_dark.png'
 import logoLight from '../assets/logo_light.png'
 
@@ -31,6 +37,7 @@ export default function ChatWorkspace({
   activeIds,
   onSelectDoc,
   onToggleCompareDoc,
+  onUploadClick,
   theme = 'light',
 }) {
   const chatBottomRef = useRef(null)
@@ -39,12 +46,63 @@ export default function ChatWorkspace({
     chatBottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
   }, [messages, isSending])
 
+  const primaryDoc =
+    indexedDocs.find(d => d.document_id === activeIds[0]) || indexedDocs[0]
+
+  const starterPrompts = [
+    {
+      icon: FileSearch,
+      eyebrow: 'KEY INSIGHTS',
+      title: primaryDoc
+        ? `Summarize ${primaryDoc.filename}`
+        : 'Executive document briefing',
+      prompt: primaryDoc
+        ? `Summarize the key accomplishments, figures, and main takeaways in ${primaryDoc.filename}.`
+        : 'Summarize the key findings and most important facts in the uploaded documents.',
+      action: () => {},
+    },
+    {
+      icon: ListChecks,
+      eyebrow: 'EXACT EXTRACTION',
+      title: 'Extract metrics & verified facts',
+      prompt: 'List the most important numbers, dates, entities, and financial or technical metrics with citations.',
+      action: () => {},
+    },
+    {
+      icon: GitCompare,
+      eyebrow: indexedDocs.length >= 2 ? 'MULTI-DOC ANALYSIS' : 'DEEP ANALYSIS',
+      title:
+        indexedDocs.length >= 2
+          ? 'Cross-check across your library'
+          : 'Inspect risks, policies & clauses',
+      prompt:
+        indexedDocs.length >= 2
+          ? 'Compare key themes, figures, and differences across the indexed documents.'
+          : 'What key risks, policies, or constraints are stated in this document?',
+      action: () => {
+        if (indexedDocs.length >= 2 && scopeMode !== 'compare') {
+          setScopeMode('collection')
+        }
+      },
+    },
+  ]
+
+  const handleUseStarter = item => {
+    item.action?.()
+    setQuestion(item.prompt)
+  }
+
   return (
     <div className="chat-workspace">
       {/* Scrollable Conversation Stream */}
       <div className="messages-scroll-area">
         {messages.length === 0 ? (
-          <div className="welcome-hero">
+          <motion.div
+            className="welcome-hero"
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.45, ease: [0.22, 1, 0.36, 1] }}
+          >
             <Orb theme={theme} />
 
             <div className="welcome-tag">
@@ -57,7 +115,7 @@ export default function ChatWorkspace({
             </h1>
 
             <p className="welcome-desc">
-              Ask Questions Across Your Private Documents.
+              Ask grounded questions across your private documents with verifiable citations.
             </p>
 
             <div className="welcome-metrics-row">
@@ -80,7 +138,35 @@ export default function ChatWorkspace({
                 <span>Local & Secure</span>
               </div>
             </div>
-          </div>
+
+            {indexedDocs.length > 0 && (
+              <div className="starter-cards-grid">
+                {starterPrompts.map((item, idx) => {
+                  const Icon = item.icon
+                  return (
+                    <TiltCard
+                      key={idx}
+                      as="button"
+                      type="button"
+                      maxTilt={6}
+                      className="starter-card"
+                      onClick={() => handleUseStarter(item)}
+                    >
+                      <div className="starter-card-top">
+                        <span className="starter-icon-pill">
+                          <Icon size={14} />
+                        </span>
+                        <span className="starter-eyebrow">{item.eyebrow}</span>
+                        <ArrowUpRight size={14} className="starter-arrow" />
+                      </div>
+                      <strong className="starter-title">{item.title}</strong>
+                      <span className="starter-preview">{item.prompt}</span>
+                    </TiltCard>
+                  )
+                })}
+              </div>
+            )}
+          </motion.div>
         ) : (
           <div className="messages-stream">
             {messages.map((m, idx) => (
@@ -88,10 +174,15 @@ export default function ChatWorkspace({
             ))}
 
             {isSending && (
-              <div className="message-item assistant-message-item thinking-item">
+              <motion.div
+                className="message-item assistant-message-item thinking-item"
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.25 }}
+              >
                 <div className="message-inner">
                   <div className="message-avatar-wrap">
-                    <div className="assistant-avatar">
+                    <div className="assistant-avatar assistant-avatar-active">
                       <img
                         src={theme === 'dark' ? logoLight : logoDark}
                         alt="DOC AI"
@@ -101,11 +192,14 @@ export default function ChatWorkspace({
                   </div>
                   <div className="message-content-wrap">
                     <div className="thinking-bubble">
+                      <div className="thinking-cube-3d" aria-hidden="true">
+                        <span />
+                      </div>
                       <div className="thinking-pulse">
                         <span /><span /><span />
                       </div>
                       <span className="thinking-label">
-                        Searching local evidence and synthesizing response…
+                        Searching evidence &amp; verifying citations…
                       </span>
                       {/* Only one Stop button: in the chat thinking bubble itself */}
                       <button
@@ -120,7 +214,7 @@ export default function ChatWorkspace({
                     </div>
                   </div>
                 </div>
-              </div>
+              </motion.div>
             )}
             <div ref={chatBottomRef} />
           </div>
@@ -143,6 +237,7 @@ export default function ChatWorkspace({
         activeIds={activeIds}
         onSelectDoc={onSelectDoc}
         onToggleCompareDoc={onToggleCompareDoc}
+        onUploadClick={onUploadClick}
       />
     </div>
   )

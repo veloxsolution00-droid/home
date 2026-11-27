@@ -528,6 +528,17 @@ def validate_citation_references(answer: str, source_count: int, source_labels: 
         clean_num = re.sub(r"[,\s.₹$€£%+-]", "", content)
         if clean_num and clean_num.isdigit():
             continue
+        # Multi-word inline legal/template/prose brackets (e.g. "[or limited liability partnership or llp]",
+        # "[enter date here]", "[insert company name]") are document content, not phantom source citations.
+        words = re.findall(r"[A-Za-z0-9']+", content)
+        if len(words) >= 4 and not re.search(
+            r"\b(?:source|sources|doc|docs|document|ref|reference|cite|citation|footnote|page|sec|section|chapter)\b",
+            content,
+            flags=re.I,
+        ):
+            continue
+        if re.match(r"^(?:enter|insert|specify|select|delete|omit|redacted)\b", content, flags=re.I):
+            continue
         phantom.append(content)
     phantom = sorted(set(phantom))
     # Report citation density: a long factual sentence with no reference at all

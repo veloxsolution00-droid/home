@@ -90,6 +90,13 @@ export default function Sidebar({
             }}
             type="button"
           >
+            {page === 'chat' && (
+              <motion.span
+                layoutId="sidebar-active-pill"
+                className="nav-active-pill"
+                transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+              />
+            )}
             <MessageSquare size={16} />
             <span>Chat</span>
           </button>
@@ -102,6 +109,13 @@ export default function Sidebar({
             }}
             type="button"
           >
+            {page === 'library' && (
+              <motion.span
+                layoutId="sidebar-active-pill"
+                className="nav-active-pill"
+                transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+              />
+            )}
             <FolderOpen size={16} />
             <span>Document library</span>
             {documentsCount > 0 && <span className="nav-badge">{documentsCount}</span>}
@@ -115,6 +129,13 @@ export default function Sidebar({
             }}
             type="button"
           >
+            {page === 'queue' && (
+              <motion.span
+                layoutId="sidebar-active-pill"
+                className="nav-active-pill"
+                transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+              />
+            )}
             <Activity size={16} />
             <span>Processing queue</span>
             {activeJobsCount > 0 && <span className="nav-badge pulse-badge">{activeJobsCount}</span>}

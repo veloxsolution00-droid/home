@@ -43,3 +43,20 @@ def test_every_factual_sentence_requires_its_own_numeric_reference():
     assert result["citation_coverage"] == 0.5
     assert len(result["uncited_sentences"]) == 1
     assert result["valid"] is False
+
+
+def test_inline_legal_template_brackets_are_not_flagged_as_phantom_citations():
+    answer = (
+        "The LLP will be incorporated under Name INSERT LLP NAME HERE "
+        "[or limited liability partnership or llp] on [ENTER DATE HERE] [1]."
+    )
+    result = validate_citation_references(answer, 1, ["agreement.doc"])
+    assert result["phantom_labels"] == []
+    assert result["references_valid"] is True
+    assert result["valid"] is True
+
+    # Short editorial / phantom source tags must still be rejected.
+    bad = validate_citation_references("Franklin was born in Boston [UVAstudstaff] [1].", 1)
+    assert bad["phantom_labels"] == ["UVAstudstaff"]
+    assert bad["references_valid"] is False
+

@@ -481,3 +481,34 @@ def test_scope_mismatch_denial_with_unmatched_anchor_abstains(monkeypatch):
     assert result["answer"] == chat.ABSTENTION
 
 
+def test_scoped_single_document_summary_searches_within_document_and_recovers(monkeypatch):
+    import app.rag.chat as chat
+    captured_doc_ids = []
+    doc_chunks = [
+        {"id": "sum1",
+         "text": "LIMITED LIABILITY PARTNERSHIP AGREEMENT between Partners for accounting services.",
+         "metadata": {"document_id": "d_llp", "filename": "LLP-Agreement.doc", "source_location": "document", "block_index": 0, "chunk_ordinal": 0},
+         "similarity": 0.54},
+        {"id": "sum2",
+         "text": "Designated Members manage the LLP and share capital under Schedule 4.",
+         "metadata": {"document_id": "d_llp", "filename": "LLP-Agreement.doc", "source_location": "Section 2", "block_index": 1, "chunk_ordinal": 0},
+         "similarity": 0.50},
+    ]
+    monkeypatch.setattr(chat, "search", lambda q, owner_id="local", document_id=None: (captured_doc_ids.append(document_id) or []))
+    monkeypatch.setattr(chat, "_fetch_document_summary_candidates", lambda did, max_chunks=10: doc_chunks if did == "d_llp" else [])
+    monkeypatch.setattr(chat, "rank_candidates", lambda q, cands: cands)
+    monkeypatch.setattr(chat, "indexed_vocabulary", lambda: [])
+    monkeypatch.setattr(chat, "list_docs", lambda owner_id="local": [])
+    monkeypatch.setattr("app.question.query_understanding.understand_query_with_model", lambda q, generate_fn=None: {"source": "fallback", "intent": "summary", "search_queries": [], "filenames": []})
+    monkeypatch.setattr(chat, "generate", lambda prompt, num_predict=None, **_kwargs: "The LLP Agreement establishes partner management by Designated Members and shared capital under Schedule 4 [1][2].")
+    monkeypatch.setattr(chat.settings, "verify_answers", False)
+    monkeypatch.setattr(chat.settings, "cache_enabled", False)
+
+    res = chat._answer_one("summarize", {"d_llp"}, "local", scope_mode="selected")
+    assert captured_doc_ids and all(did == "d_llp" for did in captured_doc_ids)
+    assert res["status"] == "success"
+    assert res["abstained"] is False
+    assert len(res["sources"]) == 2
+
+
+

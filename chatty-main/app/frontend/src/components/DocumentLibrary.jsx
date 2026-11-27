@@ -9,9 +9,9 @@ import {
   Trash2,
   UploadCloud,
   Zap,
-  CheckCircle2,
   AlertCircle
 } from 'lucide-react'
+import TiltCard from './TiltCard.jsx'
 
 const fmtBytes = n => (n == null ? '—' : `${(n / 1048576).toFixed(1)} MB`)
 
@@ -60,7 +60,7 @@ export default function DocumentLibrary({
 
       {/* Metrics Row */}
       <div className="stats-dashboard-grid">
-        <div className="metric-card">
+        <TiltCard className="metric-card" maxTilt={6}>
           <div className="metric-icon-box">
             <FileText size={18} />
           </div>
@@ -68,9 +68,9 @@ export default function DocumentLibrary({
             <span className="metric-label">TOTAL DOCUMENTS</span>
             <strong className="metric-value">{documents.length}</strong>
           </div>
-        </div>
+        </TiltCard>
 
-        <div className="metric-card">
+        <TiltCard className="metric-card" maxTilt={6}>
           <div className="metric-icon-box">
             <BookOpen size={18} />
           </div>
@@ -78,9 +78,9 @@ export default function DocumentLibrary({
             <span className="metric-label">INDEXED FILES</span>
             <strong className="metric-value">{indexedDocs.length}</strong>
           </div>
-        </div>
+        </TiltCard>
 
-        <div className="metric-card">
+        <TiltCard className="metric-card" maxTilt={6}>
           <div className="metric-icon-box">
             <Zap size={18} />
           </div>
@@ -88,9 +88,9 @@ export default function DocumentLibrary({
             <span className="metric-label">SEARCHABLE PASSAGES</span>
             <strong className="metric-value">{indexedChunks.toLocaleString()}</strong>
           </div>
-        </div>
+        </TiltCard>
 
-        <div className="metric-card">
+        <TiltCard className="metric-card" maxTilt={6}>
           <div className="metric-icon-box">
             <HardDrive size={18} />
           </div>
@@ -98,7 +98,7 @@ export default function DocumentLibrary({
             <span className="metric-label">STORAGE ENGINE</span>
             <strong className="metric-value">Local ChromaDB</strong>
           </div>
-        </div>
+        </TiltCard>
       </div>
 
       {/* Main Document Table Card */}

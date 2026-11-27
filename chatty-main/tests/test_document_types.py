@@ -141,3 +141,105 @@ def test_ods_extraction_streams_sheet_rows(tmp_path):
     assert blocks[0][0] == "Sheet Ledger"
     assert "Cash" in blocks[0][1]
     assert "125" in blocks[0][1]
+
+
+def _build_minimal_ole2_doc(body_text: str, encrypted: bool = False) -> bytes:
+    """Construct a valid MS-CFB (OLE2) + MS-DOC binary stream with a PlcPcd piece table."""
+    import struct
+
+    def pad_sec(raw: bytes) -> bytes:
+        rem = len(raw) % 512
+        return raw + (b"\x00" * ((512 - rem) % 512))
+
+    # Encode text cleanly at offset 2048 inside WordDocument stream using compressed cp1252
+    text_offset = 2048
+    encoded = body_text.encode("cp1252")
+    word_doc = bytearray(max(4096, text_offset + len(encoded) + 64))
+    struct.pack_into("<HH", word_doc, 0, 0xA5EC, 0x00C1)
+    flags = 0x0200 | (0x0100 if encrypted else 0)  # bit 9 => 1Table
+    struct.pack_into("<H", word_doc, 10, flags)
+
+    # FibRgW97 (csw=14), FibRgLw97 (cslw=22 -> ccpText at index 3), FibRgFcLcb (cb=66)
+    csw = 14
+    struct.pack_into("<H", word_doc, 32, csw)
+    off_cslw = 34 + 2 * csw
+    cslw = 22
+    struct.pack_into("<H", word_doc, off_cslw, cslw)
+    off_lw = off_cslw + 2
+    struct.pack_into("<I", word_doc, off_lw + 12, len(body_text))  # ccpText
+    off_cb = off_lw + 4 * cslw
+    cb_rg = 66
+    struct.pack_into("<H", word_doc, off_cb, cb_rg)
+
+    # PlcPcd: 2 CPs (0, len), 1 PCD (8 bytes, fc = (offset * 2) | 0x40000000)
+    plc_pcd = struct.pack("<II", 0, len(body_text)) + struct.pack("<HIH", 0, (text_offset * 2) | 0x40000000, 0)
+    clx = struct.pack("<BI", 0x02, len(plc_pcd)) + plc_pcd
+    one_table = pad_sec(clx.ljust(4096, b"\x00"))
+    struct.pack_into("<II", word_doc, off_cb + 2 + 33 * 8, 0, len(clx))  # fcClx, lcbClx
+    word_doc[text_offset : text_offset + len(encoded)] = encoded
+    word_doc_bytes = pad_sec(bytes(word_doc))
+
+    wd_secs = len(word_doc_bytes) // 512
+    tbl_secs = len(one_table) // 512
+    # Layout: sec 0 = FAT, sec 1 = Directory, sec 2.. = WordDocument, then 1Table
+    wd_start = 2
+    tbl_start = wd_start + wd_secs
+    total_secs = tbl_start + tbl_secs
+
+    fat = [0xFFFFFFFF] * 128
+    fat[0] = 0xFFFFFFFD  # FATSEC
+    fat[1] = 0xFFFFFFFE  # Directory end
+    for idx in range(wd_secs):
+        fat[wd_start + idx] = (wd_start + idx + 1) if idx + 1 < wd_secs else 0xFFFFFFFE
+    for idx in range(tbl_secs):
+        fat[tbl_start + idx] = (tbl_start + idx + 1) if idx + 1 < tbl_secs else 0xFFFFFFFE
+    fat_sec = struct.pack("<128I", *fat)
+
+    def dir_entry(name: str, obj_type: int, start_sec: int, size: int) -> bytes:
+        buf = bytearray(128)
+        raw_name = (name + "\x00").encode("utf-16-le") if name else b""
+        buf[: len(raw_name)] = raw_name
+        struct.pack_into("<H", buf, 64, len(raw_name))
+        buf[66] = obj_type
+        struct.pack_into("<III", buf, 68, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF)
+        struct.pack_into("<II", buf, 116, start_sec, size)
+        return bytes(buf)
+
+    dir_sec = (
+        dir_entry("Root Entry", 5, 0xFFFFFFFE, 0)
+        + dir_entry("WordDocument", 2, wd_start, len(word_doc_bytes))
+        + dir_entry("1Table", 2, tbl_start, len(one_table))
+        + b"\x00" * 128
+    )
+
+    header = bytearray(512)
+    header[:8] = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+    struct.pack_into("<HHHH", header, 24, 0x003E, 0x0003, 0xFFFE, 9)
+    struct.pack_into("<H", header, 32, 6)
+    struct.pack_into("<IIIIII", header, 44, 1, 1, 0, 4096, 0xFFFFFFFE, 0)
+    struct.pack_into("<II", header, 68, 0xFFFFFFFE, 0)
+    difat = [0] + [0xFFFFFFFF] * 108
+    struct.pack_into("<109I", header, 76, *difat)
+
+    assert total_secs <= 128
+    return bytes(header) + fat_sec + dir_sec + word_doc_bytes + one_table
+
+
+def test_legacy_doc_ole2_and_rtf_extraction(tmp_path):
+    ole_path = tmp_path / "legacy.doc"
+    ole_path.write_bytes(_build_minimal_ole2_doc("Annual revenue reached $179.5 million.\r\nForecast\x07On Track\x07\x07"))
+    blocks = list(iter_extract(ole_path))
+    combined = "\n".join(text for _loc, text in blocks)
+    assert "Annual revenue reached $179.5 million." in combined
+    assert "Forecast | On Track" in combined
+
+    rtf_path = tmp_path / "wordpad_export.doc"
+    rtf_path.write_bytes(b"{\\rtf1\\ansi\\deff0 Quarterly margin improved to 74%.}")
+    rtf_blocks = list(iter_extract(rtf_path))
+    assert any("Quarterly margin improved to 74%." in text for _loc, text in rtf_blocks)
+
+    enc_path = tmp_path / "locked.doc"
+    enc_path.write_bytes(_build_minimal_ole2_doc("Secret text", encrypted=True))
+    with pytest.raises(ValueError, match="encrypted"):
+        list(iter_extract(enc_path))
+

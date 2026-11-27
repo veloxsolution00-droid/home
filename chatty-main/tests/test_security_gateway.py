@@ -123,3 +123,24 @@ def test_defusedxml_parsing_safe_from_billion_laughs(tmp_path):
     text = " ".join(b[1] for b in blocks)
     assert "Welcome to the safe documentation" in text
     assert "System operates in local offline mode" in text
+
+
+def test_validate_content_and_upload_for_doc_files(client, tmp_path, monkeypatch):
+    """Legacy .doc files accept valid OLE2/RTF/DOCX signatures and reject invalid payloads."""
+    from app.core.config import settings
+
+    assert validate_file_content("legacy.doc", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1\x00\x00")[0] is True
+    assert validate_file_content("rtf_word.doc", b"{\\rtf1\\ansi Hello World}")[0] is True
+    valid, err = validate_file_content("fake.doc", b"plain text pretending to be doc")
+    assert valid is False
+    assert ".doc" in err
+
+    monkeypatch.setattr(settings, "jobs_path", tmp_path / "jobs")
+    (tmp_path / "jobs").mkdir(parents=True, exist_ok=True)
+    resp = client.post(
+        "/documents/upload",
+        files=[("files", ("legacy_report.doc", io.BytesIO(b"{\\rtf1\\ansi Quarterly Summary: $42M.}"), "application/msword"))],
+    )
+    assert resp.status_code == 202
+    assert resp.json()["files"] == 1
+

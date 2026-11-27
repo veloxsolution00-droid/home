@@ -97,3 +97,35 @@ def test_chat_runs_each_decomposed_requirement(monkeypatch):
     assert result["coverage"]["total_requirements"] == len(seen)
     assert result["coverage"]["coverage_ratio"] == 1.0
     assert result["question_plan"]["decomposed"]
+
+
+def test_20_question_category_routing_variants_and_retrieval_params():
+    from app.rag.planner import classify_question, query_variants
+    from app.rag.chat import _get_retrieval_params, _analyze_question
+
+    # Procedural, step-by-step, relationship, and section explanations
+    assert classify_question("How do I install this software?") == "explanation"
+    assert classify_question("Explain the configuration process step by step.") == "explanation"
+    assert classify_question("How are the client, server, and database connected?") == "explanation"
+    assert classify_question("Explain the installation section.") == "explanation"
+
+    # Conditional and scenario troubleshooting
+    assert classify_question("What happens if the required configuration is missing?") == "scenario"
+    assert classify_question("If the server stops working, what troubleshooting steps should I follow?") == "scenario"
+
+    # Comparison & summary
+    assert classify_question("What is the difference between feature A and feature B?") == "comparison"
+    assert classify_question("Summarize this document.") == "summary"
+
+    # Definition query variant for "What does X mean?"
+    edr_variants = query_variants("What does EDR mean?")
+    assert any("EDR definition meaning" in v for v in edr_variants)
+
+    # Expanded retrieval windows for table/list extraction and scenarios
+    table_q = "Extract all specifications from the technical table."
+    table_params = _get_retrieval_params("factual", _analyze_question(table_q, "factual", table_q)["analysis"], table_q)
+    assert table_params["top_k"] >= 6
+    scen_q = "What happens if the required configuration is missing?"
+    scen_params = _get_retrieval_params("scenario", _analyze_question(scen_q, "scenario", scen_q)["analysis"], scen_q)
+    assert scen_params["top_k"] >= 6
+

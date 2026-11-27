@@ -8,14 +8,14 @@ import re
 from difflib import get_close_matches
 
 INTENT_TERMS = {
-    "scenario": ("what if", "suppose", "scenario", "assume", "if i ", "if we ", "if they ", "would happen", "under the condition", "in the event"),
+    "scenario": ("what if", "what happens if", "what happens when", "suppose", "scenario", "assume", "if i ", "if we ", "if they ", "would happen", "under the condition", "in the event", "in case of", "troubleshooting"),
     "comparison": ("compare", "comparison", "difference between", "versus", " vs ", "which is better", "contrast"),
     "summary": ("summarize", "summarise", "summary", "overview", "key points", "main points", "tl;dr"),
     # "How many/how much" are common document questions (chapter counts, dates,
     # prices), not arithmetic expressions. Only explicit computation cues route
     # here; bare quantities continue through retrieval as factual questions.
     "calculation": ("calculate", "calculation", "compute", "percentage", "average", "sum of", "multiply", "divide", "subtract"),
-    "explanation": ("why", "how does", "how do", "explain", "reason", "mechanism"),
+    "explanation": ("why", "how does", "how do", "how to", "how are", "how is", "how can", "explain", "reason", "mechanism", "step by step", "step-by-step", "steps to", "procedure", "interact", "connected", "relationship"),
     "followup_phrases": ("what about", "and what about", "how about", "what then", "why is that", "how so"),
     "followup_pronouns": ("it", "they", "them", "that"),
 }
@@ -66,10 +66,6 @@ def classify_question(question: str) -> str:
     if re.search(r"\beach\b", text) and (" and " in text or " or " in text):
         return "comparison"
 
-    # Scenario check
-    if any(_contains_term(text, term) for term in INTENT_TERMS["scenario"]):
-        return "scenario"
-
     # Calculation terms (without bare 'how many/much' factual count questions),
     # while comparative delta prompts ('how much lower/higher/more/less...') do need arithmetic.
     if re.search(r"\bhow\s+(?:much|many)\s+(?:lower|higher|more|less|greater|smaller|larger|fewer)\b", text):
@@ -77,6 +73,10 @@ def classify_question(question: str) -> str:
     if not is_why_or_choice and not re.match(r"^\s*how\s+(?:many|much)\b", text):
         if any(_contains_term(text, term) for term in INTENT_TERMS["calculation"]):
             return "calculation"
+
+    # Scenario / conditional check (runs after explicit arithmetic delta checks)
+    if any(_contains_term(text, term) for term in INTENT_TERMS["scenario"]) or re.match(r"^\s*if\b", text):
+        return "scenario"
 
     # Summary
     if any(_contains_term(text, term) for term in INTENT_TERMS["summary"]):
@@ -101,10 +101,14 @@ def query_variants(question: str) -> list[str]:
     variants = [raw]
     low = raw.lower()
 
-    # 1. Definition variant: 'What is X?' or 'Define X' -> 'X definition meaning'
-    def_match = re.match(r"^\s*(?:what\s+is|define)\s+(?:an?\s+|the\s+)?([a-zA-Z0-9_\s-]+?)\s*\??\s*$", raw, re.I)
+    # 1. Definition variant: 'What is X?', 'Define X', or 'What does X mean?' -> 'X definition meaning'
+    def_match = re.match(
+        r"^\s*(?:(?:what\s+(?:is|are)|define)\s+(?:an?\s+|the\s+)?([a-zA-Z0-9_\s-]+?)|what\s+(?:does|do)\s+([a-zA-Z0-9_\s-]+?)\s+mean)\s*\??\s*$",
+        raw,
+        re.I,
+    )
     if def_match:
-        term = def_match.group(1).strip()
+        term = (def_match.group(1) or def_match.group(2) or "").strip()
         if term and len(term.split()) <= 3 and not re.search(r"\b\d+\s*%", term):
             variants.append(f"{term} definition meaning")
 

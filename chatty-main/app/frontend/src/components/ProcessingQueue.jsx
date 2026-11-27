@@ -8,6 +8,7 @@ import {
   Square,
   Trash2
 } from 'lucide-react'
+import TiltCard from './TiltCard.jsx'
 
 const fmtBytes = n => (n == null ? '—' : `${(n / 1048576).toFixed(1)} MB`)
 
@@ -47,7 +48,7 @@ export default function ProcessingQueue({
 
       {/* Metrics Row */}
       <div className="stats-dashboard-grid">
-        <div className="metric-card">
+        <TiltCard className="metric-card" maxTilt={6}>
           <div className="metric-icon-box">
             <Activity size={18} />
           </div>
@@ -55,9 +56,9 @@ export default function ProcessingQueue({
             <span className="metric-label">TOTAL JOBS</span>
             <strong className="metric-value">{activeJobs.length}</strong>
           </div>
-        </div>
+        </TiltCard>
 
-        <div className="metric-card">
+        <TiltCard className="metric-card" maxTilt={6}>
           <div className="metric-icon-box">
             <LoaderCircle size={18} className={inProgressCount > 0 ? 'spin-icon' : ''} />
           </div>
@@ -65,9 +66,9 @@ export default function ProcessingQueue({
             <span className="metric-label">IN PROGRESS</span>
             <strong className="metric-value">{inProgressCount}</strong>
           </div>
-        </div>
+        </TiltCard>
 
-        <div className="metric-card">
+        <TiltCard className="metric-card" maxTilt={6}>
           <div className="metric-icon-box attention-icon-box">
             <AlertCircle size={18} />
           </div>
@@ -75,9 +76,9 @@ export default function ProcessingQueue({
             <span className="metric-label">NEEDS ATTENTION</span>
             <strong className="metric-value">{attentionCount}</strong>
           </div>
-        </div>
+        </TiltCard>
 
-        <div className="metric-card">
+        <TiltCard className="metric-card" maxTilt={6}>
           <div className="metric-icon-box success-icon-box">
             <CheckCircle2 size={18} />
           </div>
@@ -85,7 +86,7 @@ export default function ProcessingQueue({
             <span className="metric-label">INDEXED FILES</span>
             <strong className="metric-value">{indexedDocsCount}</strong>
           </div>
-        </div>
+        </TiltCard>
       </div>
 
       {/* Main Queue Card */}
