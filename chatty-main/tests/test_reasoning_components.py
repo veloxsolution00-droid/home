@@ -50,6 +50,22 @@ def test_conflict_detector_flags_different_values_for_overlapping_claims():
     findings = detect_potential_conflicts(hits)
     assert findings and "different numeric values" in findings[0]["signals"]
 
+
+def test_conflict_detector_ignores_cross_scale_equivalent_numbers():
+    from app.rag.conflicts import detect_potential_conflicts
+    equiv_hits = [
+        {"text": "Total assets at December 31, 2024 (in thousands) were $315,289.", "metadata": {"filename": "a.pdf", "source_location": "Page 54"}},
+        {"text": "Total assets at December 31, 2024 were $315.3 million.", "metadata": {"filename": "a.pdf", "source_location": "Page 2"}},
+    ]
+    assert detect_potential_conflicts(equiv_hits) == []
+
+    mismatched_scale_hits = [
+        {"text": "Total assets at December 31, 2024 (in thousands) were $315,289.", "metadata": {"filename": "a.pdf", "source_location": "Page 54"}},
+        {"text": "Total assets at December 31, 2024 were $315.3 thousand.", "metadata": {"filename": "a.pdf", "source_location": "Page 2"}},
+    ]
+    bad_findings = detect_potential_conflicts(mismatched_scale_hits)
+    assert bad_findings and "different numeric values" in bad_findings[0]["signals"]
+
 def test_vocabulary_spelling_correction_preserves_original_query_route():
     from app.rag.planner import correct_query_from_vocabulary
     assert correct_query_from_vocabulary("contractor authoriztion", ["contractor", "authorization"]) == "contractor authorization"

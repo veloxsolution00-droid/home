@@ -70,3 +70,57 @@ def test_numeric_claim_validator_ignores_hierarchical_labels_and_allows_table_em
     res2 = validate_numeric_claims("ESPP shares were 69 in 2024 and 0 in 2023 [2].", evidence)
     assert res2["valid"]
 
+
+def test_numeric_claim_validator_enforces_unit_scale_and_handles_billions():
+    evidence = [
+        {"text": "CONSOLIDATED BALANCE SHEETS (in thousands, except par values) December 31, 2024: Total assets | $315,289."},
+        {"text": "CONSOLIDATED STATEMENTS (in billions) Total revenue in 2025 was $15.2 and net cash was $4.50."},
+        {"text": "Analytics segment revenue was $53.5 million in 2024."},
+    ]
+    assert validate_numeric_claims("In 2024, total assets were $315,289 thousand [1].", evidence)["valid"]
+    assert validate_numeric_claims("In 2024, total assets were $315.3 million [1].", evidence)["valid"]
+    assert not validate_numeric_claims("In 2024, total assets were $315.3 thousand [1].", evidence)["valid"]
+    assert not validate_numeric_claims("In 2024, total assets were $315,289 million [1].", evidence)["valid"]
+
+    assert validate_numeric_claims("Total revenue in 2025 was $15.2 billion [2].", evidence)["valid"]
+    assert not validate_numeric_claims("Total revenue in 2025 was $15.2 million [2].", evidence)["valid"]
+
+    assert validate_numeric_claims("Analytics segment revenue was $53.5 million in 2024 [3].", evidence)["valid"]
+    assert not validate_numeric_claims("Analytics segment revenue was $53.5 billion in 2024 [3].", evidence)["valid"]
+    assert not validate_numeric_claims("Analytics segment revenue was $53.5 thousand in 2024 [3].", evidence)["valid"]
+
+
+def test_continuation_table_chunk_inherits_page_scale_note(monkeypatch):
+    import sys, types
+    monkeypatch.setitem(sys.modules, "chromadb", types.ModuleType("chromadb"))
+    import app.rag.chat as chat
+    import app.retrieval.store as store
+    from app.ingestion.chunk_metadata import extract_table_metadata
+
+    monkeypatch.setattr(
+        store,
+        "get_block_context",
+        lambda doc_id, blk, ord_idx, max_chars=900: (
+            "CONSOLIDATED BALANCE SHEETS\n(in thousands, except par values)\nASSETS | $90,594"
+            if ord_idx == 0 else None
+        ),
+    )
+    hits = [{
+        "id": "c1",
+        "text": "Total liabilities | 69,252 | 61,190",
+        "metadata": {
+            "document_id": "d1",
+            "block_index": 5,
+            "chunk_ordinal": 1,
+            "chunks_in_block": 2,
+            "parent_evidence_id": "p1",
+            "content_type": "table",
+        },
+    }]
+    chat._attach_adjacent_chunk_context(hits, 9000)
+    assert "(in thousands, except par values)" in hits[0]["context_text"]
+    assert validate_numeric_claims("Total liabilities were $69,252 thousand [1].", hits)["valid"]
+
+    tmeta = extract_table_metadata("(in millions)\nItem | 2024\nRevenue | 219", source_location="Page 4")
+    assert tmeta is not None and tmeta.get("unit_scale") == "(in millions)"
+

@@ -210,3 +210,109 @@ def test_acronym_title_equivalence_in_sufficiency_selector_and_lexical_store():
     absent_hits = [{"id": "x1", "text": "The company sells semiconductor analytics software.", "similarity": 0.40, "metadata": {"document_id": "d1"}}]
     assert assess_evidence_sufficiency(question, absent_hits)["abstain"] is True
 
+
+def test_eval300_refusal_classification_and_percentage_routing_fixes(monkeypatch):
+    monkeypatch.setitem(sys.modules, "chromadb", types.ModuleType("chromadb"))
+    import app.rag.chat as chat
+    from app.rag.planner import classify_question
+
+    assert classify_question(
+        "According to NVIDIA's 2026 Annual Report, what percentage of FY2026 Data Center revenue from Taiwan-headquartered customers was attributed to end customers based outside Taiwan?"
+    ) == "factual"
+    assert classify_question("Calculate the percentage increase between 2024 and 2025 revenue.") == "calculation"
+
+    for sample in (
+        "The evidence does not provide the quarterly net revenues for PDF Solutions in Q1 2025 and Q2 2025 [2]. The provided financial statements do not contain specific information about these quarters' revenue figures [5, 6]. Therefore, no answer can be derived from the given data.",
+        "The total COVID-19 vaccination boosters uptake percentage in Peru in January 2024 according to WHO World Health Statistics 2024 is not directly stated or supported by the provided evidence [1].",
+        "The evidence provided does not contain the postal street address and telephone number of Mr. Briggs in London [1]. The details about Mr. Rochester's solicitor Mr. Briggs are only mentioned that he is located in London but no specific address or phone number is given [3].",
+        "According to World Bank GEP June 2026, the projected 2026 GDP growth rate of Antarctica is not provided in the evidence [2]. The document does provide GDP growth projections for various countries and regions but does not specify a projection for Antarctica. Therefore, there are no values available from the evidence to determine the 2026 GDP growth rate of Antarctica or its sovereign Eurobond yield [1].",
+        "The evidence does not provide the required Q3 2026 quarterly revenues and Q4 2026 EPS guidance. Therefore, no information can be provided for these specific details based on the given documents [4].",
+    ):
+        assert chat._classify_draft(sample) == "refusal", sample
+        assert chat._is_abstention(sample) is True, sample
+
+    # Year & pipe-table guard prevents 2024 option tables from substituting for 2026 stock price queries
+    hits = [{"text": "Granted | Exercised | 15.26 Outstanding, December 31, 2024 | 30 | $16.09. Closing stock price December 31, 2024 was $27.08.", "metadata": {"document_id": "d1", "filename": "report.pdf"}}]
+    assert chat._extractive_recovery_from_evidence(
+        "What was the exact closing stock price of PDF Solutions on December 31, 2026?",
+        "The closing stock price on December 31, 2026 is not provided.",
+        hits,
+    ) is None
+
+
+def test_sufficiency_abstains_on_out_of_corpus_person_and_zero_coverage():
+    from app.rag.sufficiency import INSUFFICIENT, SUFFICIENT, assess_evidence_sufficiency
+
+    rbi_hits = [
+        {
+            "text": "Vivek Srivastava is Officers-in-Charge in Kohima. Reserve Bank of India Annual Report.",
+            "similarity": 0.65,
+            "metadata": {"document_id": "d_rbi"},
+        }
+    ]
+    for query in (
+        "who is virat kohli",
+        "Who is Virat Kohli?",
+        "who is virat kohli in India",
+    ):
+        verdict = assess_evidence_sufficiency(query, rbi_hits)
+        assert verdict["state"] == INSUFFICIENT, query
+        assert verdict["abstain"] is True, query
+
+    # Valid person & role queries present in evidence must still pass
+    v_present = assess_evidence_sufficiency("Who is Vivek Srivastava?", rbi_hits)
+    assert v_present["abstain"] is False
+    assert v_present["state"] == SUFFICIENT
+
+    v_role = assess_evidence_sufficiency("Who is the Officers-in-Charge in Kohima?", rbi_hits)
+    assert v_role["abstain"] is False
+    assert v_role["state"] == SUFFICIENT
+
+
+def test_sufficiency_abstains_on_absent_entities_and_cross_doc_splits():
+    from app.rag.sufficiency import INSUFFICIENT, assess_evidence_sufficiency
+    import app.rag.chat as chat
+
+    mixed_hits = [
+        {
+            "text": "PDF Solutions total revenues were $179.5 million in 2024. Net loss was reported.",
+            "similarity": 0.65,
+            "metadata": {"document_id": "d_pdfs", "filename": "PDF Solutions 2024 Annual Report.pdf"},
+        },
+        {
+            "text": "NVIDIA executive compensation and salary details for Timothy S. Teter in 2026.",
+            "similarity": 0.55,
+            "metadata": {"document_id": "d_nvda", "filename": "2026-Annual-Report-Web.pdf"},
+        },
+        {
+            "text": "After a capital dinner Stepan Arkadyevitch left.",
+            "similarity": 0.50,
+            "metadata": {"document_id": "d_anna", "filename": "anna-karenina.pdf"},
+        },
+        {
+            "text": "Ill did ye fare, ye men of France.",
+            "similarity": 0.57,
+            "metadata": {"document_id": "d_dq", "filename": "don-quixote.pdf"},
+        },
+    ]
+    for query in (
+        "What is Microsoft revenue in 2024?",
+        "What is Google's revenue and net loss in 2024?",
+        "what is elon musk salary",
+        "What is the capital of France?",
+        "According to Tesla, what were total revenues in 2024?",
+    ):
+        verdict = assess_evidence_sufficiency(query, mixed_hits)
+        assert verdict["state"] == INSUFFICIENT, f"{query} -> {verdict}"
+        assert verdict["abstain"] is True, f"{query} -> {verdict}"
+
+    # Refusal opening followed by scope description listing unrelated person must still classify as refusal
+    sample = (
+        "The evidence does not provide Elon Musk's salary directly. "
+        "The provided documents list Timothy S. Teter's compensation details for Fiscal 2026 [1]."
+    )
+    assert chat._classify_draft(sample) == "refusal"
+    assert chat._is_abstention(sample) is True
+
+
+

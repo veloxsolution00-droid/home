@@ -218,14 +218,18 @@ def _refusal_only_sentence(sentence: str) -> bool:
     # Check for active or passive negative-evidence cues
     if re.search(
         r"\b(?:(?:does|do|did)\s+not|(?:doesn't|don't|didn't))\s+(?:contain|mention|discuss|provide|state|include|say|specify|disclose|list|report|show|identify|supply|detail)\b"
-        r".{0,120}\b(?:any|no|none|nothing|information|details|reference|evidence|data|mention|record|figure|figures|amount|breakdown|specification|specifications|address|clauses?)\b"
-        r"|\b(?:the\s+)?(?:uploaded\s+|provided\s+|given\s+)?(?:[A-Z][A-Za-z0-9\s.&'-]{0,55}\s+)?(?:handbook|report|document|manual|text|evidence|agreement|paper|study|novel|book|file|files)\s+"
+        r".{0,120}\b(?:any|no|none|nothing|information|details|reference|evidence|data|mention|record|figure|figures|amount|breakdown|specification|specifications|address|clauses?|revenues?|guidance|uptake|projections?|forecasts?|numbers?|metrics?|rates?|results?)\b"
+        r"|\b(?:the\s+)?(?:uploaded\s+|provided\s+|given\s+)?(?:[A-Z][A-Za-z0-9\s.&'-]{0,55}\s+)?(?:handbook|report|document|manual|text|evidence|agreement|paper|study|novel|book|file|files|statements?)\s+"
         r"(?:does|do)\s+not\s+(?:list|report|show)\b"
-        r"|\bthere\s+is\s+no\s+(?:[a-z]+\s+){0,2}(?:mention|information|reference|record|evidence|data|indication|bonus|payment|breakdown|details?)\b"
-        r"|\b(?:(?:is|are|was|were|isn't|aren't|wasn't|weren't)\s+(?:not\s+(?:provided|available|found|mentioned|specified|contained|supported|given|disclosed|stated|recorded|listed|included|filled\s+in|present)|missing|absent|unavailable|omitted))"
-        r"(?:.{0,45}\b(?:in|from|within|according\s+to|based\s+(?:on|upon))\s+(?:the\s+)?(?:given\s+|provided\s+|supplied\s+|uploaded\s+)?(?:evidence|document|documents|text|uploaded\s+documents|provided\s+text|provided\s+evidence|source|sources|handbook|report|agreement|file|information|data|records?)\b|\s*[.,;!\[]|\s*$)"
-        r"|\b(?:cannot|can't|could\s+not)\s+be\s+(?:answered|determined|established|verified|confirmed|found)\b.{0,60}\b(?:evidence|document|documents|information|provided|supplied|given)\b"
-        r"|\b(?:in|from|within)\s+(?:the\s+)?(?:given\s+|provided\s+|supplied\s+)?(?:evidence|document|documents|text|provided\s+text)\b.{0,30}\b(?:is|are|was|were)\s+not\s+(?:provided|available|found|mentioned|specified|disclosed|filled\s+in)\b",
+        r"|\bthere\s+(?:is|are)\s+no\s+(?:[a-z]+\s+){0,2}(?:mention|information|reference|record|evidence|data|values?|figures?|indication|bonus|payment|breakdown|details?)\b"
+        r"|\bno\s+(?:specific\s+)?(?:answer|information|details?|values?|data|figures?)\s+(?:is|are|can\s+be)\s+(?:available|provided|derived|determined|given)\b"
+        r"|\b(?:(?:is|are|was|were|isn't|aren't|wasn't|weren't)\s+(?:not\s+(?:(?:directly|explicitly|specifically|expressly|clearly)\s+)?(?:provided|available|found|mentioned|specified|contained|supported|given|disclosed|stated|recorded|listed|included|filled\s+in|present)|missing|absent|unavailable|omitted))"
+        r"(?:.{0,65}\b(?:in|from|within|by|according\s+to|based\s+(?:on|upon))\s+(?:the\s+)?(?:given\s+|provided\s+|supplied\s+|uploaded\s+)?(?:evidence|document|documents|text|uploaded\s+documents|provided\s+text|provided\s+evidence|source|sources|handbook|report|agreement|file|information|data|records?)\b|\s*[.,;!\[]|\s*$)"
+        r"|\b(?:cannot|can't|could\s+not)\s+be\s+(?:answered|determined|established|verified|confirmed|found|derived)\b.{0,60}\b(?:evidence|document|documents|information|provided|supplied|given|data)\b"
+        r"|\b(?:in|from|within)\s+(?:the\s+)?(?:given\s+|provided\s+|supplied\s+)?(?:evidence|document|documents|text|provided\s+text)\b.{0,30}\b(?:is|are|was|were)\s+not\s+(?:(?:directly|explicitly|specifically)\s+)?(?:provided|available|found|mentioned|specified|disclosed|filled\s+in)\b"
+        r"|^\s*(?:the\s+)?(?:given\s+|provided\s+|supplied\s+|uploaded\s+)?(?:evidence|document|documents|text|passages?|sources?|handbook|report|agreement|file|files|statements?)\s+"
+        r"(?:does|do|did)\s+not\s+(?:contain|mention|discuss|provide|state|include|say|specify|disclose|list|report|show|identify|supply|detail)\b"
+        r"(?!.{0,120}\b(?:but|although|however|whereas)\b)",
         cleaned
     ):
         return True
@@ -275,8 +279,10 @@ def _classify_draft(text: str) -> str:
         r"(?:based\s+on\s+(?:the\s+)?(?:provided\s+)?evidence,?\s+)?"
         r"(?:(?:\[\s*\d+\s*\]\s*)+(?:also\s+)?(?:provides?|states?|focuses?|discusses?|covers?|mentions?|describes?|contains?)\b|"
         r"(?:the\s+)?(?:closest\s+available\s+(?:data|information|figures?)\b|"
-        r"(?:provided\s+|available\s+|uploaded\s+)?(?:evidence|document|documents|text|passage|passages|excerpt|excerpts|handbook|report|records?|data|it|they)\s+"
-        r"(?:only\s+)?(?:focuses?|discusses?|covers?|mentions?|describes?|contains?|provides?|relates?|pertains?|centers?|deals?|offers?|is\s+from|are\s+from|shows?)\b))",
+        r"(?:provided\s+|available\s+|uploaded\s+)?(?:evidence|document|documents|text|passage|passages|excerpt|excerpts|handbook|report|records?|data|details|it|they)\s+"
+        r"(?:about\s+[^.\n]{1,60}\s+)?"
+        r"(?:(?:does|do|is|are)\s+)?(?:only\s+)?(?:focus(?:es)?|discuss(?:es)?|cover(?:s)?|mention(?:s|ed)?|describ(?:es?)?|contain(?:s)?|provid(?:e|es)|relat(?:e|es)|pertain(?:s)?|center(?:s)?|deal(?:s)?|offer(?:s)?|list(?:s)?|include(?:s)?|report(?:s)?|state(?:s)?|show(?:s)?|note(?:s)?|highlight(?:s)?|detail(?:s)?|outline(?:s)?|is\s+from|are\s+from)\b))"
+        r"|\bbut\s+(?:(?:does|do)\s+not\s+(?:specify|provide|mention|contain|include)|no\s+(?:specific\s+)?[a-z0-9\s]{1,40}\s+(?:is|are)\s+(?:given|provided|stated|available|specified))\b",
         re.I,
     )
     if _refusal_only_sentence(pieces[0]):
@@ -515,17 +521,19 @@ def _extractive_recovery_from_evidence(question: str, draft: str, hits: list[dic
         return None
 
     best = None
+    q_years = set(re.findall(r"\b(?:19|20)\d{2}\b", question or ""))
     for source_number, hit in enumerate(hits, 1):
         text = re.sub(r"\s+", " ", _hit_text(hit)).strip()
         sentences = [part.strip() for part in re.split(r"(?<=[.!?])\s+", text) if part.strip()]
         for index, sentence in enumerate(sentences):
-            # Keep a single source sentence so each extracted claim can carry
-            # its own citation and the citation validator can check it.
-            window = sentence
-            # Source text may include editor footnote labels that look like
-            # answer citation references. Strip them from the quoted extract;
-            # our own [n] is appended below.
-            window = re.sub(r"\[(?:\d+|[A-Za-z][A-Za-z0-9_-]*)\]", "", window).strip()
+            window = re.sub(r"\[(?:\d+|[A-Za-z][A-Za-z0-9_-]*)\]", "", sentence).strip()
+            # Never return raw multi-row pipe-table dumps as prose sentence extracts.
+            if not window or len(window) > 380 or window.count("|") >= 3:
+                continue
+            if q_years:
+                w_years = set(re.findall(r"\b(?:19|20)\d{2}\b", window))
+                if w_years and not (q_years & w_years):
+                    continue
             sentence_terms = {token.casefold().rstrip("s")
                               for token in re.findall(r"[A-Za-z][A-Za-z'-]{3,}", window)}
             filename = str((hit.get("metadata") or {}).get("filename") or "")
@@ -573,10 +581,17 @@ def _extractive_answer_for_question(question: str, hits: list[dict]) -> str | No
     if not query_terms:
         return None
     best = None
+    q_years = set(re.findall(r"\b(?:19|20)\d{2}\b", question or ""))
     for index, hit in enumerate(hits, 1):
         text = re.sub(r"\s+", " ", _hit_text(hit)).strip()
         for sentence in _SENTENCE_SPLIT.split(text):
             sentence = sentence.strip()
+            if not sentence or len(sentence) > 380 or sentence.count("|") >= 3:
+                continue
+            if q_years:
+                s_years = set(re.findall(r"\b(?:19|20)\d{2}\b", sentence))
+                if s_years and not (q_years & s_years):
+                    continue
             terms = {
                 token.casefold().rstrip("s")
                 for token in re.findall(r"[A-Za-z][A-Za-z'-]{3,}", sentence)
@@ -1409,16 +1424,22 @@ def _attach_adjacent_chunk_context(hits, max_chars):
         from app.retrieval.store import get_block_context
     except Exception:
         return 0
+    from app.ingestion.chunk_metadata import extract_table_scale_note
     total_budget = max(int(max_chars), 9400)
     current_total = sum(len(h.get("text") or "") for h in hits)
     per_hit_budget = max(2400, total_budget // max(1, min(len(hits), 4)))
     loaded = 0
     cache = {}
-    # Prioritize hits with dotted financial tables or split endings before narrative hits
+    scale_cache = {}
+    def _is_priority_table(h):
+        txt = h.get("text") or ""
+        meta_h = h.get("metadata") or {}
+        return bool(re.search(r"\.{4,}", txt)) or txt.count(" | ") >= 2 or meta_h.get("content_type") == "table"
+    # Prioritize hits with dotted/pipe financial tables or split endings before narrative hits
     order = sorted(
         range(len(hits)),
         key=lambda i: (
-            0 if (bool(re.search(r"\.{4,}", hits[i].get("text") or ""))
+            0 if (_is_priority_table(hits[i])
                   or not (hits[i].get("text") or "").rstrip().endswith((".", "!", "?", '"', "”", ")"))) else 1,
             i,
         ),
@@ -1426,8 +1447,8 @@ def _attach_adjacent_chunk_context(hits, max_chars):
     for idx in order:
         hit = hits[idx]
         raw_text = hit.get("text", "") or ""
-        is_dotted_table = bool(re.search(r"\.{4,}", raw_text))
-        is_table_or_split = is_dotted_table or not raw_text.rstrip().endswith((".", "!", "?", '"', "”", ")"))
+        is_table_block = _is_priority_table(hit)
+        is_table_or_split = is_table_block or not raw_text.rstrip().endswith((".", "!", "?", '"', "”", ")"))
         # Skip low-priority tail hits that already end cleanly and are not financial/table blocks
         if idx >= 4 and not is_table_or_split and len(raw_text) >= 650:
             continue
@@ -1441,22 +1462,32 @@ def _attach_adjacent_chunk_context(hits, max_chars):
             continue
         if chunks_in_block == 1:
             continue
-        hit_cap = max(per_hit_budget, 3400) if is_dotted_table else per_hit_budget
-        effective_budget = total_budget + (1800 if is_dotted_table else 0)
+        hit_cap = max(per_hit_budget, 3400) if is_table_block else per_hit_budget
+        effective_budget = total_budget + (1800 if is_table_block else 0)
         room = effective_budget - current_total + len(raw_text)
         budget = min(hit_cap, max(len(raw_text), room))
-        if budget <= len(raw_text) + 120:
-            continue
-        key = (document_id, block_index, chunk_ordinal, budget)
-        if key not in cache:
-            cache[key] = get_block_context(
-                document_id, block_index, chunk_ordinal, max_chars=budget
-            )
-        context = cache[key]
-        if context and len(context) > len(raw_text):
-            current_total += len(context) - len(raw_text)
-            hit["context_text"] = context
-            loaded += 1
+        if budget > len(raw_text) + 120:
+            key = (document_id, block_index, chunk_ordinal, budget)
+            if key not in cache:
+                cache[key] = get_block_context(
+                    document_id, block_index, chunk_ordinal, max_chars=budget
+                )
+            context = cache[key]
+            if context and len(context) > len(raw_text):
+                current_total += len(context) - len(raw_text)
+                hit["context_text"] = context
+                loaded += 1
+        # Inherit same-page table unit scale (e.g. '(in thousands)') onto continuation table chunks
+        current_body = str(hit.get("context_text") or raw_text)
+        if (int(chunk_ordinal) > 0 and (is_table_block or re.search(r"\d", raw_text))
+                and not extract_table_scale_note(current_body)):
+            skey = (document_id, block_index)
+            if skey not in scale_cache:
+                head_txt = get_block_context(document_id, block_index, 0, max_chars=900) or ""
+                scale_cache[skey] = extract_table_scale_note(head_txt[:600])
+            scale_note = scale_cache[skey]
+            if scale_note:
+                hit["context_text"] = f"Table Scale {scale_note}:\n{current_body}"
     return loaded
 
 
@@ -1620,7 +1651,7 @@ def _retrieval_cache_config(scope_mode: str = "collection", response_mode: str =
         "model_context_tokens": settings.model_context_tokens,
         "context_safety_tokens": settings.context_safety_tokens,
         "context_chars_per_token": settings.context_chars_per_token,
-        "pipeline_version": "hybrid-rerank-evidence-v10-acronym-expansion",
+        "pipeline_version": "hybrid-rerank-evidence-v12-entity-cooccur-abstain",
     }
     mode_norm = str(response_mode or "normal").lower().replace(" ", "_")
     if mode_norm != "normal":
@@ -1646,7 +1677,7 @@ def _answer_cache_config(response_mode="normal", max_tokens=None, scope_mode="co
         "verification_mode": "same-model-second-pass" if settings.verify_answers else "programmatic-only",
         "temperature": settings.temperature,
         "verify_answers": settings.verify_answers,
-        "prompt_version": "grounded-citations-conflicts-v28-answerability",
+        "prompt_version": "grounded-citations-conflicts-v29-completeness",
     }
     if response_mode and str(response_mode).lower() not in ("normal", "none"):
         cfg["response_mode"] = str(response_mode)
@@ -1673,6 +1704,12 @@ def _format_evidence_block(index: int, hit: dict) -> str:
         prefix = f"Table ({title})" if title else "Table"
         if cols and cols not in body[:220]:
             extras.append(f"{prefix} Columns: {cols}")
+        unit_scale = str(tmeta.get("unit_scale") or "").strip()
+        if not unit_scale:
+            from app.ingestion.chunk_metadata import extract_table_scale_note
+            unit_scale = extract_table_scale_note(body) or ""
+        if unit_scale and unit_scale.lower() not in body[:240].lower():
+            extras.append(f"Scale: {unit_scale}")
     extra_line = ("\n" + " | ".join(extras)) if extras else ""
     return f"{header}{extra_line}\n{body}"
 
@@ -2468,11 +2505,17 @@ def _answer_one(question, indexed, owner_id, doc_types=None, response_mode="norm
     )
     depth_line = f"{mode_guidance}\n" if mode_key != "normal" else ""
     type_line = f"{type_guidance}\n" if type_guidance else ""
+    completeness_line = (
+        "List every relevant figure, year, entity, condition, and sub-part asked in QUESTION that appears in <EVIDENCE>; do not stop after mentioning only one item.\n"
+        if (task_type in ("comparison", "scenario", "summary") or len(hits) >= 4)
+        else ""
+    )
     prompt = (
         f"{depth_line}"
         f"{sufficiency_note}"
         f"{guidance}\n"
         f"{type_line}"
+        f"{completeness_line}"
         f"QUESTION TYPE: {task_type}\nQUESTION: {normalized}\n{conflict_note}<EVIDENCE>\n{evidence}\n</EVIDENCE>\n"
         "Use ONLY the EVIDENCE inside <EVIDENCE>; Answer every part that the EVIDENCE supports, "
         "checking table column years/labels, keeping exact figures and units verbatim (never using placeholders like $XX), listing every requested detail or conflicting value, correcting any false premise, "
@@ -2518,7 +2561,12 @@ def _answer_one(question, indexed, owner_id, doc_types=None, response_mode="norm
         "abstention": generation_abstention,
     }]
 
-    extractive_text = _extractive_recovery_from_evidence(normalized, generation_text, hits)
+    # Only run extractive recovery when the LLM produced a pure refusal (never overwrite a partial answer)
+    # and all salient question anchors are actually present in retrieved evidence.
+    if (generation_abstention or _classify_draft(generation_text) == "refusal") and not _has_unmatched_question_anchor(normalized, evidence):
+        extractive_text = _extractive_recovery_from_evidence(normalized, generation_text, hits)
+    else:
+        extractive_text = None
     if extractive_text:
         extractive_text = _cite_generated_answer(extractive_text, hits)
         candidates.append({

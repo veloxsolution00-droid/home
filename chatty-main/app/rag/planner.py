@@ -14,7 +14,7 @@ INTENT_TERMS = {
     # "How many/how much" are common document questions (chapter counts, dates,
     # prices), not arithmetic expressions. Only explicit computation cues route
     # here; bare quantities continue through retrieval as factual questions.
-    "calculation": ("calculate", "calculation", "compute", "percentage", "average", "sum of", "multiply", "divide", "subtract"),
+    "calculation": ("calculate", "calculation", "compute", "average", "sum of", "multiply", "divide", "subtract"),
     "explanation": ("why", "how does", "how do", "how to", "how are", "how is", "how can", "explain", "reason", "mechanism", "step by step", "step-by-step", "steps to", "procedure", "interact", "connected", "relationship"),
     "followup_phrases": ("what about", "and what about", "how about", "what then", "why is that", "how so"),
     "followup_pronouns": ("it", "they", "them", "that"),
@@ -70,6 +70,10 @@ def classify_question(question: str) -> str:
     # while comparative delta prompts ('how much lower/higher/more/less...') do need arithmetic.
     if re.search(r"\bhow\s+(?:much|many)\s+(?:lower|higher|more|less|greater|smaller|larger|fewer)\b", text):
         return "calculation"
+    # Explicit percentage/share arithmetic only when computation is requested (never "what percentage of X was reported...")
+    if not is_why_or_choice and re.search(r"\bpercent(?:age)?\b", text):
+        if re.search(r"\b(?:calculate|compute|determine|ratio|what\s+percentage\s+is\s+\d|increase|decrease|growth|change|margin)\b", text) and not re.match(r"^\s*(?:according\s+to\b[^,]{0,60},\s*)?what\s+percent(?:age)?\s+of\b", text):
+            return "calculation"
     if not is_why_or_choice and not re.match(r"^\s*how\s+(?:many|much)\b", text):
         if any(_contains_term(text, term) for term in INTENT_TERMS["calculation"]):
             return "calculation"

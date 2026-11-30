@@ -39,7 +39,7 @@ from __future__ import annotations
 import re
 
 from app.reasoning.conflict_resolver import inspect_conflicts
-from app.retrieval.evidence_selector import _ACRONYM_REGEXES, _terms, matching_acronym_tokens
+from app.retrieval.evidence_selector import _ACRONYM_REGEXES, _MULTI_DOCUMENT, _terms, matching_acronym_tokens
 
 # Deterministic thresholds. They are module constants rather than environment
 # flags so the behaviour is identical in every deployment and reproducible
@@ -163,20 +163,122 @@ _MONTHS_DAYS = {
     "wednesday", "thursday", "friday", "saturday", "sunday",
 }
 _CORP_SUFFIX = r"(?:Inc|Corp|Corporation|Ltd|LLC|LLP|Plc|Co|Company|Group|Holdings)\.?"
+_WHO_SUBJECT_RE = re.compile(
+    r"^\s*who\s+(?:is|was|are|were)\s+(?:the\s+|an?\s+)?(?P<subject>.+?)(?:\?|$)",
+    re.I,
+)
+_WHO_ROLE_WORDS = frozenset({
+    "ceo", "cfo", "cto", "coo", "cio", "cmo", "cvo", "president", "vice",
+    "director", "directors", "manager", "managers", "governor", "deputy",
+    "chairman", "chairperson", "chair", "founder", "cofounder", "officer",
+    "officers", "executive", "executives", "chief", "head", "lead", "leader",
+    "partner", "partners", "auditor", "auditors", "author", "authors",
+    "writer", "character", "protagonist", "narrator", "speaker", "person",
+    "people", "individual", "candidate", "applicant", "employee", "employees",
+    "engineer", "scientist", "adviser", "advisor", "counsel", "secretary",
+    "treasurer", "controller", "regulator", "member", "members", "board",
+    "committee", "company", "firm", "bank", "organization", "organisation",
+    "general", "principal", "senior", "managing", "independent", "former",
+    "current", "new", "acting", "charge", "in-charge",
+})
 
 
-def _missing_named_entities(question: str, lowered_evidence: str) -> list[str]:
-    """Detect explicit company/organization entities named in question that are completely absent."""
+def _missing_asked_person_subject(question: str, lowered_evidence: str, digits_only: str) -> str | None:
+    """Detect out-of-corpus 'who is/was <subject>' queries regardless of casing."""
+    match = _WHO_SUBJECT_RE.match(question or "")
+    if not match:
+        return None
+    raw_subject = match.group("subject").strip()
+    head_subject = re.split(
+        r"(?:,|\s+(?:in|at|of|for|on|from|to|with|as|regarding|about|according|mentioned|listed|named)\b)",
+        raw_subject,
+        maxsplit=1,
+        flags=re.I,
+    )[0].strip()
+    tokens = []
+    for tok in re.findall(r"[A-Za-z0-9][A-Za-z0-9'\u2019\-]*", head_subject):
+        norm = _normalise_token(tok).strip("-")
+        if not norm or len(norm) < 2:
+            continue
+        if norm in _GATE_STOP or norm in _MONTHS_DAYS or norm in _WHO_ROLE_WORDS:
+            continue
+        parts = [p for p in norm.split("-") if p and p != "in"]
+        if parts and all(p in _WHO_ROLE_WORDS for p in parts):
+            continue
+        if norm.isdigit():
+            continue
+        tokens.append(norm)
+    if not tokens:
+        return None
+    if not any(_present(tok, lowered_evidence, digits_only) for tok in tokens):
+        return " ".join(tokens)
+    return None
+
+
+_NON_ENTITY_PROPER_WORDS = frozenset({
+    "annual", "report", "table", "figure", "section", "chapter", "part", "exhibit",
+    "fiscal", "year", "quarter", "total", "net", "gross", "operating", "cash",
+    "flow", "balance", "sheet", "income", "statement", "statements", "revenue",
+    "revenues", "margin", "assets", "liabilities", "equity", "profit", "loss",
+    "data", "center", "world", "bank", "health", "statistics", "global",
+    "economic", "prospects", "autobiography", "novel", "book", "story", "act",
+    "title", "consolidated", "financial", "highlights", "notes", "item",
+})
+_ENTITY_METRIC_NOUNS = (
+    r"(?:revenue|revenues|profit|income|earnings|sales|margin|margins|assets|"
+    r"liabilities|debt|cash|stock|share|shares|price|salary|compensation|eps|"
+    r"ebitda|headcount|employees|ceo|cfo|cto|founder|headquarters|capital|"
+    r"population|gdp|guidance|backlog|valuation|market)"
+)
+
+
+def _missing_named_entities(
+    question: str,
+    lowered_evidence: str,
+    entity_haystack: str | None = None,
+    digits_only: str | None = None,
+) -> list[str]:
+    """Detect explicit company/organization/subject entities named in question that are absent."""
     missing = []
+    haystack = entity_haystack if entity_haystack is not None else lowered_evidence
+    num_text = digits_only if digits_only is not None else lowered_evidence.replace(",", "")
+    skip = _GATE_STOP | _MONTHS_DAYS | _WHO_ROLE_WORDS | _NON_ENTITY_PROPER_WORDS
+
+    def _entity_tokens(phrase: str) -> list[str]:
+        return [
+            _normalise_token(tok).strip("-") for tok in phrase.split()
+            if _normalise_token(tok).strip("-") not in skip and len(_normalise_token(tok).strip("-")) > 1
+        ]
+
     # 1. Explicit organization phrases such as 'Apple Inc.' or 'Acme Corp.'
     for m in re.finditer(rf"\b([A-Z][A-Za-z0-9&'\-]+(?:\s+[A-Z][A-Za-z0-9&'\-]+)*)\s+{_CORP_SUFFIX}(?=\W|$)", question or ""):
         core_tokens = [
             _normalise_token(tok) for tok in m.group(1).split()
             if _normalise_token(tok) not in (_GATE_STOP | _MONTHS_DAYS) and len(tok) > 1
         ]
-        if core_tokens and not any(_contains(tok, lowered_evidence) for tok in core_tokens):
+        if core_tokens and not any(_present(tok, haystack, num_text) for tok in core_tokens):
             missing.append(m.group(0).strip())
-    return missing
+
+    # 2. Possessive named entities such as "Microsoft's revenue" or "Elon Musk's salary"
+    for m in re.finditer(r"\b([A-Z][A-Za-z0-9&\-]+(?:\s+[A-Z][A-Za-z0-9&\-]+)*)(?:'s|\u2019s)\b", question or ""):
+        core_tokens = _entity_tokens(m.group(1))
+        if core_tokens and not any(_present(tok, haystack, num_text) for tok in core_tokens):
+            missing.append(m.group(1).strip())
+
+    # 3. Direct "<Entity> <metric>" or "According to <Entity>" proper-noun subjects
+    # Keep [A-Z] case-sensitive (no global re.I) so lowercase words like "what" or "who" never match.
+    for m in re.finditer(rf"\b([A-Z][A-Za-z0-9&\-]+(?:\s+[A-Z][A-Za-z0-9&\-]+){{0,2}})\s+(?i:{_ENTITY_METRIC_NOUNS})\b", question or ""):
+        core_tokens = _entity_tokens(m.group(1))
+        if core_tokens and not any(_present(tok, haystack, num_text) for tok in core_tokens):
+            missing.append(m.group(1).strip())
+
+    for m in re.finditer(r"\b(?i:according\s+to)\s+([A-Z][A-Za-z0-9&\-]+(?:\s+[A-Z][A-Za-z0-9&\-]+){0,3})", question or ""):
+        core_tokens = _entity_tokens(m.group(1))
+        if core_tokens and not any(_present(tok, haystack, num_text) for tok in core_tokens):
+            missing.append(m.group(1).strip())
+
+    # Deduplicate while preserving order
+    return list(dict.fromkeys(missing))
 
 
 def _verdict(state, best_similarity, term_coverage, anchor_coverage, conflicts, reasons) -> dict:
@@ -206,6 +308,8 @@ def assess_evidence_sufficiency(question: str, hits: list[dict] | None) -> dict:
     evidence = " ".join(str(hit.get("text") or "") for hit in hits)
     lowered = evidence.casefold()
     digits_only = lowered.replace(",", "")
+    filenames_text = " ".join(str((hit.get("metadata") or {}).get("filename") or "") for hit in hits).casefold()
+    entity_haystack = f"{lowered} {filenames_text}".strip()
 
     best_similarity = max((_as_float(hit.get("similarity")) for hit in hits), default=0.0)
 
@@ -215,12 +319,31 @@ def assess_evidence_sufficiency(question: str, hits: list[dict] | None) -> dict:
     covered = {term for term in required if term in evidence_stems}
     term_coverage = len(covered) / len(required) if required else None
 
+    max_doc_covered = None
+    doc_count = 0
+    if required and len(required) >= 2 and not _MULTI_DOCUMENT.search(question or ""):
+        by_doc: dict[str, list[str]] = {}
+        for idx, hit in enumerate(hits):
+            meta = hit.get("metadata") or {}
+            doc_key = str(meta.get("document_id") or meta.get("filename") or f"hit-{idx}")
+            by_doc.setdefault(doc_key, []).append(str(hit.get("text") or ""))
+        doc_count = len(by_doc)
+        max_doc_covered = 0
+        for doc_texts in by_doc.values():
+            doc_low = " ".join(doc_texts).casefold()
+            doc_stems = {_stem(token) for token in _SPLIT_TERMS.findall(doc_low)}
+            doc_stems.update(matching_acronym_tokens(doc_low))
+            max_doc_covered = max(max_doc_covered, len(required & doc_stems))
+
     anchors = _salient_anchors(question or "")
     anchor_coverage = None
     if anchors:
         anchor_coverage = sum(1 for a in anchors if _present(a, lowered, digits_only)) / len(anchors)
 
-    missing_orgs = _missing_named_entities(question or "", lowered)
+    missing_orgs = _missing_named_entities(question or "", lowered, entity_haystack, digits_only)
+    missing_person = _missing_asked_person_subject(question or "", entity_haystack, digits_only)
+    if missing_person:
+        missing_orgs.append(missing_person)
     # Distinct contact/identifier fields that must not be satisfied by partial substrings like 'mail' or 'number'
     q_low = (question or "").casefold()
     if re.search(r"\b(?:e-?mail|email\s+address)\b", q_low) and not re.search(r"\b(?:e-?mail)\b|@[a-z0-9.-]+\.[a-z]{2,}", lowered):
@@ -309,10 +432,26 @@ def assess_evidence_sufficiency(question: str, hits: list[dict] | None) -> dict:
     reasons: list[str] = []
     if strict_missing_orgs:
         state = INSUFFICIENT
-        reasons.append(f"named organization entity not present in retrieved evidence: {', '.join(strict_missing_orgs)}")
+        reasons.append(f"named organization or subject entity not present in retrieved evidence: {', '.join(strict_missing_orgs)}")
     elif best_similarity < _RELEVANCE_FLOOR and (term_coverage or 0.0) < _INSUFFICIENT_COVERAGE:
         state = IRRELEVANT
         reasons.append("best similarity and question-term coverage are both below the usable floor")
+    elif term_coverage is not None and term_coverage == 0.0 and best_similarity < 0.85:
+        state = INSUFFICIENT
+        reasons.append("none of the question's content terms appear in the retrieved evidence")
+    elif anchor_coverage is not None and anchor_coverage == 0.0 and best_similarity < 0.85:
+        state = INSUFFICIENT
+        reasons.append("none of the question's salient anchors appear in the retrieved evidence")
+    elif (max_doc_covered is not None and max_doc_covered <= 1 and len(required) >= 2
+          and doc_count >= 2 and len(covered) >= 2):
+        state = INSUFFICIENT
+        reasons.append("no single document in the retrieved evidence brings the question's subject terms together")
+    elif (term_coverage is not None and term_coverage < _WEAK_COVERAGE
+          and max_doc_covered is not None and max_doc_covered <= 1
+          and best_similarity < 0.75):
+        state = INSUFFICIENT
+        reasons.append(
+            f"only {term_coverage:.0%} term coverage with single-term match ({best_similarity:.2f} similarity)")
     elif (term_coverage is not None and term_coverage < _INSUFFICIENT_COVERAGE
           and best_similarity < _WEAK_SIMILARITY):
         state = INSUFFICIENT

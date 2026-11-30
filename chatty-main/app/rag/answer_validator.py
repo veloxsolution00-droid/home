@@ -42,7 +42,8 @@ def _add_word_numbers(text_blob: str, target_set: set) -> None:
         tok = tokens[i]
         if tok in _ORDINAL_WORDS:
             target_set.add((str(_ORDINAL_WORDS[tok]), False))
-        if tok not in _WORD_UNITS and tok not in _WORD_TENS and tok not in _WORD_SCALES:
+        # Only start multi-word number parsing on an actual unit/ten word (not bare 'million'/'thousands' after digits)
+        if tok not in _WORD_UNITS and tok not in _WORD_TENS:
             i += 1
             continue
         total = 0
@@ -78,70 +79,157 @@ def _add_word_numbers(text_blob: str, target_set: set) -> None:
             i += 1
 
 
-def _add_scaled_evidence_values(text_blob: str, target_set: set) -> None:
-    """Include explicit unit-scaled equivalents ('169.3 million', '(in thousands)') supported by text_blob."""
-    _add_word_numbers(text_blob, target_set)
-    has_in_thousands = bool(re.search(r"(?:in|amounts\s+in)\s+thousands\b", text_blob, re.I))
-    has_in_millions = bool(re.search(r"(?:in|amounts\s+in)\s+millions\b", text_blob, re.I))
-    for sm in re.finditer(r"(?<![\w])([-+]?\d[\d,]*(?:\.\d+)?)\s*(thousand|million|billion)s?\b", text_blob, re.I):
+UNIT_MULTIPLIERS: dict[str, Decimal] = {
+    "thousand": Decimal(1000),
+    "million": Decimal(1000000),
+    "billion": Decimal(1000000000),
+}
+_ABBREV_UNITS = {"k": "thousand", "m": "million", "b": "billion"}
+HEADER_SCALE_RE = re.compile(
+    r"\b(?:in|amounts?\s+in)\s+(thousand|million|billion)s\b|"
+    r"\(\s*(?:\$|USD|EUR|GBP|INR|₹)?\s*in\s+(thousand|million|billion)s\b",
+    re.I,
+)
+
+
+def _scale_headers(text_blob: str) -> list[tuple[int, Decimal]]:
+    """Return sorted (char_offset, multiplier) entries for '(in thousands/millions/billions)' headers."""
+    headers: list[tuple[int, Decimal]] = []
+    for hm in HEADER_SCALE_RE.finditer(text_blob or ""):
+        unit = (hm.group(1) or hm.group(2) or "").lower()
+        mult = UNIT_MULTIPLIERS.get(unit)
+        if mult is not None:
+            headers.append((hm.start(), mult))
+    return headers
+
+
+_MONTH_RE = (
+    r"(?:january|february|march|april|may|june|july|august|september|october|november|december|"
+    r"jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\.?"
+)
+_DATE_SPAN_RE = re.compile(
+    rf"\b{_MONTH_RE}\s+\d{{1,2}}(?:\s*,\s*\d{{4}})?\b|\b\d{{1,2}}\s+{_MONTH_RE}(?:\s+\d{{4}})?\b",
+    re.I,
+)
+
+
+def extract_passage_numeric_sets(text_blob: str) -> dict[str, set]:
+    """Collect raw, unit-scaled, and unheaded numeric value sets from a single evidence passage."""
+    raw_set: set = set()
+    scaled_set: set = set()
+    unheaded_set: set = set()
+    blob = text_blob or ""
+    _add_word_numbers(blob, raw_set)
+    _add_word_numbers(blob, unheaded_set)
+    if re.search(r"(?:\|\s*—|—\s*\||\b(?:nil|none)\b)", blob, re.I):
+        raw_set.add(("0", False))
+        unheaded_set.add(("0", False))
+
+    date_spans = [dm.span() for dm in _DATE_SPAN_RE.finditer(blob)]
+    headers = _scale_headers(blob)
+    explicit_spans: list[tuple[int, int]] = []
+    for sm in re.finditer(r"(?<![\w])([-+]?\d[\d,]*(?:\.\d+)?)\s*(thousand|million|billion)s?\b", blob, re.I):
+        explicit_spans.append(sm.span())
         try:
             val = Decimal(sm.group(1).replace(",", ""))
-            unit = sm.group(2).lower()
-            mult = Decimal(1000) if unit == "thousand" else (Decimal(1000000) if unit == "million" else Decimal(1000000000))
-            target_set.add(_canonical_numeric(format((val * mult).normalize(), "f")))
+            mult = UNIT_MULTIPLIERS[sm.group(2).lower()]
+            scaled_set.add(_canonical_numeric(format((val * mult).normalize(), "f")))
         except (InvalidOperation, ValueError):
             pass
-    if has_in_thousands or has_in_millions:
-        mult = Decimal(1000) if has_in_thousands else Decimal(1000000)
-        for raw_ev in re.findall(r"(?<![\w])([-+]?\d[\d,]*(?:\.\d+)?)(?![\w%])", text_blob):
+    for am in re.finditer(r"[$€£¥₹]\s*([-+]?\d[\d,]*(?:\.\d+)?)\s*([KMB])\b", blob):
+        explicit_spans.append(am.span())
+        try:
+            val = Decimal(am.group(1).replace(",", ""))
+            mult = UNIT_MULTIPLIERS[_ABBREV_UNITS[am.group(2).lower()]]
+            scaled_set.add(_canonical_numeric(format((val * mult).normalize(), "f")))
+        except (InvalidOperation, ValueError):
+            pass
+
+    for nm in re.finditer(r"(?<![\w])[-+]?\d[\d,]*(?:\.\d+)?%?(?![\w])", blob):
+        raw_ev = nm.group(0)
+        canon = _canonical_numeric(raw_ev)
+        raw_set.add(canon)
+        if canon[1]:  # percentages stay unscaled
+            unheaded_set.add(canon)
+            continue
+        in_explicit = any(s <= nm.start() and nm.end() <= e for s, e in explicit_spans)
+        if in_explicit:
+            continue
+        in_date = any(s <= nm.start() and nm.end() <= e for s, e in date_spans)
+        if headers and not in_date:
+            preceding = [mult for pos, mult in headers if pos <= nm.start()]
+            header_mult = preceding[-1] if preceding else headers[0][1]
             try:
                 val = Decimal(raw_ev.replace(",", ""))
                 if abs(val) >= 1 and not (1900 <= val <= 2100 and "." not in raw_ev and "," not in raw_ev):
-                    target_set.add(_canonical_numeric(format((val * mult).normalize(), "f")))
+                    scaled_set.add(_canonical_numeric(format((val * header_mult).normalize(), "f")))
+                    continue
             except (InvalidOperation, ValueError):
                 pass
+        unheaded_set.add(canon)
+    return {"raw": raw_set, "scaled": scaled_set, "unheaded": unheaded_set}
 
 
-def _claim_scaled_match(claim_text: str, raw_number: str, supported_set: set, canonical_fn) -> bool:
-    """True when a numeric claim with a trailing scale word ('169.3 million') matches supported values."""
+def _add_scaled_evidence_values(text_blob: str, target_set: set) -> None:
+    """Include explicit unit-scaled equivalents ('169.3 million', '(in thousands/millions/billions)') supported by text_blob."""
+    sets = extract_passage_numeric_sets(text_blob)
+    target_set.update(sets["scaled"])
+    _add_word_numbers(text_blob, target_set)
+
+
+def _claim_number_unit(claim_text: str, raw_number: str) -> str | None:
+    """Return 'thousand'|'million'|'billion' only when directly attached to `raw_number` in `claim_text`."""
     if not claim_text or not raw_number:
-        return False
-    m = re.search(
-        rf"(?<![\w]){re.escape(raw_number)}\s*(thousand|million|billion)s?\b",
+        return None
+    esc = re.escape(raw_number)
+    m = re.search(rf"(?<![\w]){esc}\s*(thousand|million|billion)s?\b", claim_text, re.I)
+    if m:
+        return m.group(1).lower()
+    m_abbr = re.search(rf"[$€£¥₹]\s*{esc}\s*([KMB])\b", claim_text)
+    if m_abbr:
+        return _ABBREV_UNITS[m_abbr.group(1).lower()]
+    m_rng = re.search(
+        rf"(?<![\w]){esc}\s*(?:to|and|[-–])\s*(?:[$€£¥₹]\s*)?\d[\d,]*(?:\.\d+)?\s*(thousand|million|billion)s?\b",
         claim_text,
         re.I,
     )
-    if not m:
-        # Also handle '$53.57M' or claim mentioning 'million'/'thousand' separately
-        unit_hint = None
-        if re.search(rf"(?<![\w]){re.escape(raw_number)}\s*M\b", claim_text):
-            unit_hint = "million"
-        elif re.search(r"\b(thousand|million|billion)s?\b", claim_text, re.I):
-            unit_hint = re.search(r"\b(thousand|million|billion)s?\b", claim_text, re.I).group(1).lower()
-        if not unit_hint:
-            return False
-        unit = unit_hint
-    else:
-        unit = m.group(1).lower()
+    if m_rng:
+        return m_rng.group(1).lower()
+    return None
+
+
+def _claim_scaled_match(
+    claim_text: str,
+    raw_number: str,
+    supported_set: set,
+    canonical_fn,
+    scaled_targets: set | None = None,
+) -> bool:
+    """True when a numeric claim with an explicit scale word matches supported scaled targets."""
+    unit = _claim_number_unit(claim_text, raw_number)
+    if not unit:
+        return False
     try:
         val = Decimal(raw_number.replace(",", "").rstrip("%"))
     except (InvalidOperation, ValueError):
         return False
-    mult = Decimal(1000) if unit == "thousand" else (Decimal(1000000) if unit == "million" else Decimal(1000000000))
+    mult = UNIT_MULTIPLIERS[unit]
     scaled = val * mult
-    if canonical_fn(format(scaled.normalize(), "f")) in supported_set:
+    targets = scaled_targets if scaled_targets is not None else supported_set
+    if canonical_fn(format(scaled.normalize(), "f")) in targets:
         return True
-    # Allow 1- or 2-decimal rounding when converting units (e.g. 53,566 thousand -> 53.57 million)
-    for s_num, is_pct in supported_set:
+    exp = val.as_tuple().exponent
+    dp = max(0, -exp) if isinstance(exp, int) else 0
+    # Allow 1- or 2-decimal rounding when converting units (e.g. 315,289 thousand -> 315.3 million)
+    for s_num, is_pct in targets:
         if is_pct:
             continue
         try:
             cand = Decimal(s_num)
             if abs(scaled) >= Decimal(1000) and abs(cand) >= Decimal(1000) and abs(cand - scaled) <= abs(cand) * Decimal("0.0015"):
                 return True
-            if unit == "million" and abs(cand) >= Decimal(100):
-                div_val = cand / Decimal(1000)
-                if round(div_val, 2) == round(val, 2) or round(div_val, 1) == round(val, 1):
+            if dp in (0, 1, 2) and abs(cand) >= mult * Decimal("0.1"):
+                if round(cand / mult, dp) == val:
                     return True
         except (InvalidOperation, ValueError):
             pass
@@ -206,18 +294,24 @@ def validate_numeric_claims(answer: str, evidence: list[dict], question: str = "
         numbers = re.findall(r"(?<![\w])[-+]?\d[\d,]*(?:\.\d+)?%?(?![\w])", claim)
         if not numbers:
             continue
-        cited_text = " ".join(
+        cited_passages = [
             str(evidence[index - 1].get("context_text") or evidence[index - 1].get("text") or "")
             for index in sorted(set(refs))
             if 1 <= index <= len(evidence)
-        )
+        ]
+        cited_text = " ".join(cited_passages)
         evidence_numbers = re.findall(
             r"(?<![\w])[-+]?\d[\d,]*(?:\.\d+)?%?(?![\w])", cited_text
         )
-        supported = {canonical(value) for value in evidence_numbers}
-        if re.search(r"(?:\|\s*—|—\s*\||\b(?:nil|none)\b)", cited_text, re.I):
-            supported.add(("0", False))
-        _add_scaled_evidence_values(cited_text, supported)
+        supported = set()
+        scaled_only = set()
+        unheaded_raw = set()
+        for p_blob in cited_passages:
+            psets = extract_passage_numeric_sets(p_blob)
+            supported.update(psets["raw"])
+            scaled_only.update(psets["scaled"])
+            unheaded_raw.update(psets["unheaded"])
+        supported_with_scaled = supported | scaled_only
 
         is_calc_sentence = is_arithmetic_question or bool(_ARITHMETIC_CUE.search(sentence))
         if is_calc_sentence and (evidence_numbers or question_numbers):
@@ -263,28 +357,40 @@ def validate_numeric_claims(answer: str, evidence: list[dict], question: str = "
                                 derived.add(canonical(s_pct + "%"))
                                 derived.add(canonical(s_pct))
             supported.update(derived)
+            supported_with_scaled.update(derived)
 
         for number in numbers:
             c = canonical(number)
             if c in question_allowed:
                 continue
-            is_supported = (
-                c in supported
-                or (not c[1] and (c[0], True) in supported and "percent" in sentence.lower())
-                or (c[1] and (c[0], False) in supported and "percent" in cited_text.lower())
-                or (not c[1] and _claim_scaled_match(claim, number, supported, canonical))
-            )
+            explicit_unit = _claim_number_unit(claim, number)
+            if explicit_unit is not None and not c[1]:
+                is_supported = _claim_scaled_match(
+                    claim, number, supported_with_scaled, canonical,
+                    scaled_targets=(scaled_only | unheaded_raw),
+                )
+            else:
+                is_supported = (
+                    c in supported_with_scaled
+                    or (not c[1] and (c[0], True) in supported_with_scaled and "percent" in sentence.lower())
+                    or (c[1] and (c[0], False) in supported_with_scaled and "percent" in cited_text.lower())
+                )
             if not is_supported:
                 found_in_passages = []
                 for p_idx, p_item in enumerate(evidence, 1):
                     p_text = str(p_item.get("context_text") or p_item.get("text") or "")
-                    p_nums = re.findall(r"(?<![\w])[-+]?\d[\d,]*(?:\.\d+)?%?(?![\w])", p_text)
-                    p_supported = {canonical(v) for v in p_nums}
-                    _add_scaled_evidence_values(p_text, p_supported)
-                    if (c in p_supported
-                            or (not c[1] and (c[0], True) in p_supported and "percent" in sentence.lower())
-                            or (c[1] and (c[0], False) in p_supported and "percent" in p_text.lower())
-                            or (not c[1] and _claim_scaled_match(claim, number, p_supported, canonical))):
+                    psets = extract_passage_numeric_sets(p_text)
+                    p_all = psets["raw"] | psets["scaled"]
+                    p_targets = psets["scaled"] | psets["unheaded"]
+                    if explicit_unit is not None and not c[1]:
+                        p_ok = _claim_scaled_match(claim, number, p_all, canonical, scaled_targets=p_targets)
+                    else:
+                        p_ok = (
+                            c in p_all
+                            or (not c[1] and (c[0], True) in p_all and "percent" in sentence.lower())
+                            or (c[1] and (c[0], False) in p_all and "percent" in p_text.lower())
+                        )
+                    if p_ok:
                         found_in_passages.append(p_idx)
 
                 issue = {

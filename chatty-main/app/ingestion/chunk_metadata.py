@@ -66,6 +66,21 @@ def _clean_cell(val: str) -> str:
     return re.sub(r"\s+", " ", str(val or "")).strip()
 
 
+_SCALE_NOTE_RE = re.compile(
+    r"\((?:\$|USD|EUR|GBP|INR|₹)?\s*(?:amounts?\s+)?in\s+(?:thousand|million|billion)s[^)\n]{0,40}\)|"
+    r"\b(?:amounts?\s+in|in)\s+(?:thousand|million|billion)s\b",
+    re.I,
+)
+
+
+def extract_table_scale_note(text: str) -> str | None:
+    """Return a concise unit-scale header (e.g. '(in thousands, except par values)') when present."""
+    m = _SCALE_NOTE_RE.search(text or "")
+    if not m:
+        return None
+    return re.sub(r"\s+", " ", m.group(0)).strip()
+
+
 def extract_table_metadata(
     text: str,
     source_location: str = "",
@@ -157,7 +172,7 @@ def extract_table_metadata(
         f"table_{table_counter:03d}" if not document_id
         else f"{document_id[:12]}_table_{table_counter:03d}_{hashlib.sha1((source_location + '|' + '|'.join(columns)).encode('utf-8')).hexdigest()[:8]}"
     )
-    return {
+    meta = {
         "table_id": computed_id,
         "table_title": table_title,
         "page_number": page_num,
@@ -167,6 +182,10 @@ def extract_table_metadata(
         "rows": rows[:250],  # cap extremely large tables while preserving full schema
         "row_count": len(rows),
     }
+    scale_note = extract_table_scale_note(raw)
+    if scale_note:
+        meta["unit_scale"] = scale_note
+    return meta
 
 
 def classify_content_type(
