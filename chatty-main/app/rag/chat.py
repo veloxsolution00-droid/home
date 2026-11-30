@@ -219,9 +219,11 @@ def _refusal_only_sentence(sentence: str) -> bool:
     if re.search(
         r"\b(?:(?:does|do|did)\s+not|(?:doesn't|don't|didn't))\s+(?:contain|mention|discuss|provide|state|include|say|specify|disclose|list|report|show|identify|supply|detail)\b"
         r".{0,120}\b(?:any|no|none|nothing|information|details|reference|evidence|data|mention|record|figure|figures|amount|breakdown|specification|specifications|address|clauses?)\b"
+        r"|\b(?:the\s+)?(?:uploaded\s+|provided\s+|given\s+)?(?:[A-Z][A-Za-z0-9\s.&'-]{0,55}\s+)?(?:handbook|report|document|manual|text|evidence|agreement|paper|study|novel|book|file|files)\s+"
+        r"(?:does|do)\s+not\s+(?:list|report|show)\b"
         r"|\bthere\s+is\s+no\s+(?:[a-z]+\s+){0,2}(?:mention|information|reference|record|evidence|data|indication|bonus|payment|breakdown|details?)\b"
         r"|\b(?:(?:is|are|was|were|isn't|aren't|wasn't|weren't)\s+(?:not\s+(?:provided|available|found|mentioned|specified|contained|supported|given|disclosed|stated|recorded|listed|included|filled\s+in|present)|missing|absent|unavailable|omitted))"
-        r"(?:.{0,45}\b(?:in|from|within|according\s+to|based\s+(?:on|upon))\s+(?:the\s+)?(?:given\s+|provided\s+|supplied\s+|uploaded\s+)?(?:evidence|document|documents|text|uploaded\s+documents|provided\s+text|provided\s+evidence|source|sources|handbook|report|agreement|file)\b|\s*[.,;!\[]|\s*$)"
+        r"(?:.{0,45}\b(?:in|from|within|according\s+to|based\s+(?:on|upon))\s+(?:the\s+)?(?:given\s+|provided\s+|supplied\s+|uploaded\s+)?(?:evidence|document|documents|text|uploaded\s+documents|provided\s+text|provided\s+evidence|source|sources|handbook|report|agreement|file|information|data|records?)\b|\s*[.,;!\[]|\s*$)"
         r"|\b(?:cannot|can't|could\s+not)\s+be\s+(?:answered|determined|established|verified|confirmed|found)\b.{0,60}\b(?:evidence|document|documents|information|provided|supplied|given)\b"
         r"|\b(?:in|from|within)\s+(?:the\s+)?(?:given\s+|provided\s+|supplied\s+)?(?:evidence|document|documents|text|provided\s+text)\b.{0,30}\b(?:is|are|was|were)\s+not\s+(?:provided|available|found|mentioned|specified|disclosed|filled\s+in)\b",
         cleaned
@@ -969,6 +971,20 @@ def _named_documents_in_corpus(question: str, documents: list[dict]) -> list[str
     lowered = raw_q.lower()
     q_norm = re.sub(r"\s+", " ", re.sub(r"[^A-Za-z0-9.%/-]+", " ", re.sub(r"['’]s\b", "", raw_q))).strip().lower()
     q_years = set(re.findall(r"\b(20\d{2})\b", raw_q))
+    # Only treat years directly tied to report/edition words (or "2024 and 2025" report pairs)
+    # as edition selectors; event dates like "announced February 2025" must not exclude prior reports.
+    q_edition_years: set[str] = set()
+    for ym in re.finditer(
+        r"\b(20\d{2})(?:-\d{2,4})?\s+(?:and\s+20\d{2}\s+)?(?:annual\s+reports?|reports?|10-k|filings?|editions?|statistics|accounts)\b"
+        r"|\b(?:annual\s+reports?|reports?|10-k|editions?|statistics|fy)\s*(?:for\s+)?(20\d{2})(?:-\d{2,4})?\b",
+        raw_q,
+        flags=re.I,
+    ):
+        for g in ym.groups():
+            if g:
+                q_edition_years.add(g)
+        span_years = re.findall(r"\b(20\d{2})\b", ym.group(0))
+        q_edition_years.update(span_years)
 
     scored: list[tuple[int, str]] = []
     for doc in documents:
@@ -1021,11 +1037,11 @@ def _named_documents_in_corpus(question: str, documents: list[dict]) -> list[str
             if hits_tok:
                 score += 14 * hits_tok
 
-        # Year disambiguation guard: if question specifies a distinct 20xx report year
+        # Year disambiguation guard: if question specifies a distinct 20xx report edition year
         # (e.g. "2025 Annual Report" without "2024"), penalize conflicting-year editions
         # unless the full filename was explicitly pasted.
-        if (score > 0 and score < 90 and q_years and doc_years
-                and not any(dy in q_years for dy in doc_years)):
+        if (score > 0 and score < 90 and q_edition_years and doc_years
+                and not any(dy in q_edition_years for dy in doc_years)):
             score -= 35
 
         if score >= 14 or (score >= 12 and matched_specific_phrase):
@@ -1604,7 +1620,7 @@ def _retrieval_cache_config(scope_mode: str = "collection", response_mode: str =
         "model_context_tokens": settings.model_context_tokens,
         "context_safety_tokens": settings.context_safety_tokens,
         "context_chars_per_token": settings.context_chars_per_token,
-        "pipeline_version": "hybrid-rerank-evidence-v9-clean-chunks-scope",
+        "pipeline_version": "hybrid-rerank-evidence-v10-acronym-expansion",
     }
     mode_norm = str(response_mode or "normal").lower().replace(" ", "_")
     if mode_norm != "normal":
@@ -2001,12 +2017,14 @@ def _answer_one(question, indexed, owner_id, doc_types=None, response_mode="norm
                         if side_q.lower() not in {v.lower() for v in variants}:
                             variants.append(side_q)
                 else:
-                    raw_clauses = re.split(
+                    split_pat = (
                         r"(?:,\s+and\s+|\s+and\s+(?=(?:what|when|where|why|how|who|which|his|her|their)\b)|"
-                        r"\s+(?:versus|vs\.?)\s+|\s+with\s+(?=(?:the|how)\b)|;\s+)",
-                        normalized,
-                        flags=re.I,
+                        r"\s+(?:versus|vs\.?|with|compared\s+(?:to|with))\s+|;\s+)"
+                        if re.match(r"^\s*(?:compare|contrast|comparing)\b", normalized, re.I)
+                        else r"(?:,\s+and\s+|\s+and\s+(?=(?:what|when|where|why|how|who|which|his|her|their)\b)|"
+                             r"\s+(?:versus|vs\.?)\s+|\s+with\s+(?=(?:the|how)\b)|;\s+)"
                     )
+                    raw_clauses = re.split(split_pat, normalized, flags=re.I)
                     for cl in raw_clauses:
                         cl_clean = re.sub(r"^(?:compare|comparing|cross-referencing|using\s+both|combine)\s+", "", cl.strip(" ?."), flags=re.I)
                         if len(cl_clean.split()) >= 3 and cl_clean.lower() != normalized.lower():
@@ -2090,13 +2108,14 @@ def _answer_one(question, indexed, owner_id, doc_types=None, response_mode="norm
                         if key not in by_id or hit.get("similarity", 0) > by_id[key].get("similarity", 0):
                             by_id[key] = hit
             # Adjacent-page candidate rescue: when a high-scoring initial hit sits on a page boundary
-            # (e.g. Note 15 intro on Page 84 -> debt commitment on Page 85, or Desire step 1 on Page 68 -> steps 2-6 on Page 69),
-            # also include page blk + 1 so multi-page sections are scored by BGE with their own citation.
-            if re.search(r"\b(?:steps?|financ|debt|cash|acqui|price|purpose|surname|precept|compare|combine|explain|how)\b", normalized, re.I):
+            # (e.g. Note 15 intro on Page 84 -> debt commitment on Page 85, or ship name on Page 161 -> log on Page 162),
+            # include adjacent blocks (blk - 1, blk + 1) so split sections are scored by BGE with their own citation.
+            if (re.search(r"\b(?:steps?|financ|debt|cash|acqui|price|purpose|surname|precept|compare|combine|explain|how|ship|log|voyage)\b", normalized, re.I)
+                    or initial_best >= 0.55):
                 try:
                     from app.retrieval.store import get_adjacent_page_chunks
-                    top_initial = sorted(candidates, key=lambda h: float(h.get("similarity") or 0), reverse=True)[:4]
-                    seen_next_blocks = set()
+                    top_initial = sorted(candidates, key=lambda h: float(h.get("similarity") or 0), reverse=True)[:3]
+                    seen_adj_blocks = set()
                     for seed in top_initial:
                         if float(seed.get("similarity") or 0) < 0.48:
                             continue
@@ -2105,14 +2124,17 @@ def _answer_one(question, indexed, owner_id, doc_types=None, response_mode="norm
                         s_blk = s_meta.get("block_index")
                         if s_did is None or s_blk is None or s_did not in indexed:
                             continue
-                        nxt_key = (s_did, int(s_blk) + 1)
-                        if nxt_key in seen_next_blocks:
-                            continue
-                        seen_next_blocks.add(nxt_key)
-                        for nhit in get_adjacent_page_chunks(s_did, int(s_blk) + 1, max_ordinals=1):
-                            k = nhit.get("id", ((nhit.get("metadata") or {}).get("document_id"), nhit.get("text")))
-                            if k not in by_id:
-                                by_id[k] = nhit
+                        for adj_blk in (int(s_blk) + 1, int(s_blk) - 1):
+                            if adj_blk < 0:
+                                continue
+                            adj_key = (s_did, adj_blk)
+                            if adj_key in seen_adj_blocks:
+                                continue
+                            seen_adj_blocks.add(adj_key)
+                            for nhit in get_adjacent_page_chunks(s_did, adj_blk, max_ordinals=1):
+                                k = nhit.get("id", ((nhit.get("metadata") or {}).get("document_id"), nhit.get("text")))
+                                if k not in by_id:
+                                    by_id[k] = nhit
                 except Exception:
                     pass
             candidates = list(by_id.values())

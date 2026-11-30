@@ -281,9 +281,26 @@ def rerank(query: str, hits: list[dict], limit: int | None = None) -> list[dict]
 
     ranked.sort(key=lambda h: h["rerank_score"], reverse=True)
     # Bounded candidate pool for local cross-encoder: evidence selector selects at most
-    # top_k (typically <= 8) chunks. Reranking top 18 candidates captures the relevant pool
-    # while trimming CPU cross-encoder latency substantially.
+    # top_k (typically <= 8) chunks. Deduplicating overlapping same-page chunks before BGE
+    # ensures the 18-slot budget scores up to 18 distinct pages instead of clustering on 5-6 pages.
     pool_size = min(len(ranked), max(16, (limit * 3) if limit else 18))
+
+    def _page_dedup_order(items: list[dict]) -> list[dict]:
+        primary: list[dict] = []
+        overflow: list[dict] = []
+        seen_pages: set[tuple[str, str]] = set()
+        for item in items:
+            m = item.get("metadata") or {}
+            loc_clean = re.sub(r"\s+visual\s+ocr$", "", str(m.get("source_location") or ""), flags=re.I).strip().lower()
+            if loc_clean:
+                pk = (str(m.get("document_id") or ""), loc_clean)
+                if pk in seen_pages:
+                    overflow.append(item)
+                    continue
+                seen_pages.add(pk)
+            primary.append(item)
+        return primary + overflow
+
     distinct_docs = list(dict.fromkeys(
         str((item.get("metadata") or {}).get("document_id") or "")
         for item in ranked
@@ -298,8 +315,10 @@ def rerank(query: str, hits: list[dict], limit: int | None = None) -> list[dict]
         by_doc_bucket: dict[str, list[dict]] = {d: [] for d in distinct_docs}
         for item in ranked:
             did = str((item.get("metadata") or {}).get("document_id") or "")
-            if did in by_doc_bucket and len(by_doc_bucket[did]) < per_doc_keep:
+            if did in by_doc_bucket:
                 by_doc_bucket[did].append(item)
+        for d in by_doc_bucket:
+            by_doc_bucket[d] = _page_dedup_order(by_doc_bucket[d])[:per_doc_keep]
         for idx in range(per_doc_keep):
             for d in distinct_docs:
                 if idx < len(by_doc_bucket[d]) and len(balanced) < pool_size:
@@ -308,7 +327,7 @@ def rerank(query: str, hits: list[dict], limit: int | None = None) -> list[dict]
                     if cid not in picked_ids:
                         picked_ids.add(cid)
                         balanced.append(cand)
-        for item in ranked:
+        for item in _page_dedup_order(ranked):
             if len(balanced) >= pool_size:
                 break
             if id(item) not in picked_ids:
@@ -317,8 +336,9 @@ def rerank(query: str, hits: list[dict], limit: int | None = None) -> list[dict]
         to_rerank = balanced
         tail = [item for item in ranked if id(item) not in picked_ids]
     else:
-        to_rerank = ranked[:pool_size]
-        tail = ranked[pool_size:]
+        ordered_for_bge = _page_dedup_order(ranked)
+        to_rerank = ordered_for_bge[:pool_size]
+        tail = ordered_for_bge[pool_size:]
 
     _apply_bge(query, to_rerank)
     weight = max(0.0, min(1.0, float(getattr(settings, "reranker_bge_weight", 0.7))))

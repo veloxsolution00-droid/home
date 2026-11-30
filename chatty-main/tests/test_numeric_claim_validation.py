@@ -58,3 +58,15 @@ def test_numeric_claim_validator_reports_found_in_passages():
     result = validate_numeric_claims("The invoice total is 12,500 [2].", evidence)
     assert not result["valid"]
     assert result["unsupported_numeric_claims"][0]["found_in_passages"] == [1]
+
+
+def test_numeric_claim_validator_ignores_hierarchical_labels_and_allows_table_emdash_zero():
+    evidence = [
+        {"text": "Figure 2.4 Number of new hepatitis B infections: African Region 771 000. Source: WHO (12)."},
+        {"text": "Year Ended December 31, 2025 | 2024 | 2023 Shares issuable under employee stock purchase plan | 71 | 69 | —"},
+    ]
+    res1 = validate_numeric_claims("Figure 2.4 shows 771 000 infections in Source: WHO (12) [1].", evidence)
+    assert res1["valid"]
+    res2 = validate_numeric_claims("ESPP shares were 69 in 2024 and 0 in 2023 [2].", evidence)
+    assert res2["valid"]
+

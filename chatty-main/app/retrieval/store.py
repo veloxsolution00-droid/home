@@ -8,6 +8,7 @@ import chromadb
 from app.core.config import settings
 from app.storage import database as db
 from app.retrieval.ollama import embed, embed_query
+from app.retrieval.evidence_selector import ACRONYM_PHRASES, matching_acronym_tokens
 
 _client = None
 _collection = None
@@ -53,7 +54,9 @@ def _query_terms(question):
 
 def _document_terms(text):
     normalized = unicodedata.normalize("NFKC", str(text or "")).lower()
-    return set(re.findall(r"[\w-]+", normalized, flags=re.UNICODE))
+    terms = set(re.findall(r"[\w-]+", normalized, flags=re.UNICODE))
+    terms.update(matching_acronym_tokens(normalized))
+    return terms
 
 
 def _query_term_stats(question_terms):
@@ -433,6 +436,15 @@ def _fts_candidates(question, question_terms, weights, frequencies, owner_id, li
     phrase_query = _fts_phrase_query(question)
     if phrase_query and phrase_query not in queries:
         queries.append(phrase_query)
+    acronym_phrases = [
+        f'"{phrase}"'
+        for term in sorted(question_terms)
+        for phrase in ACRONYM_PHRASES.get(term, ())
+    ]
+    if acronym_phrases:
+        acronym_query = " OR ".join(acronym_phrases)
+        if acronym_query not in queries:
+            queries.append(acronym_query)
 
     merged = {}
     for query in queries:

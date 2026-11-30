@@ -148,6 +148,21 @@ def _claim_scaled_match(claim_text: str, raw_number: str, supported_set: set, ca
     return False
 
 
+def strip_non_claim_numeric_labels(text: str) -> str:
+    """Strip citations, page numbers, and hierarchical section/figure/table labels before numeric auditing."""
+    claim = re.sub(r"\[[^\]\n]*\]", " ", str(text or ""))
+    claim = re.sub(r"\((?:pages?|pp?\.|evidence|source)\s*\d+(?:\s*[-–]\s*\d+)?[^)]*\)", " ", claim, flags=re.I)
+    claim = re.sub(r"\b(?:pages?|pp?\.|evidence)\s*\d+(?:\s*[-–]\s*\d+)?\b", " ", claim, flags=re.I)
+    _label_pat = r"(?:tables?|chapters?|sections?|slides?|rows?|figures?|fig\.|notes?|items?|clauses?|box(?:es)?)\s*[\dIVXLCDM]+(?:\.[\dA-Za-z]+)*(?:\s*[-–]\s*[\dA-Za-z.]+)?"
+    claim = re.sub(rf"\(\s*{_label_pat}[^)]*\)", " ", claim, flags=re.I)
+    claim = re.sub(rf"\b{_label_pat}\b", " ", claim, flags=re.I)
+    # Strip trailing source/footnote reference numbers like "Source: WHO (12)"
+    claim = re.sub(r"\b(?:source|ref\.?|note)\s*:\s*[^.\n(]*\(\d{1,3}\)", " ", claim, flags=re.I)
+    claim = re.sub(r"(?:^|\n)\s*(?:\(\d{1,2}\)|\d{1,2}\s*[.)])\s*", " ", claim)
+    claim = re.sub(r":\s*\d{1,2}\s*$", ":", claim)
+    return claim
+
+
 def validate_answer(answer: str, source_count: int, source_labels: list[str] | None = None) -> dict:
     return validate_citation_references(answer, source_count, source_labels)
 
@@ -184,16 +199,8 @@ def validate_numeric_claims(answer: str, evidence: list[dict], question: str = "
         refs = []
         for match in re.finditer(r"\[\s*(\d{1,3}(?:\s*,\s*\d{1,3})*)\s*\]", sentence):
             refs.extend(int(x) for x in re.findall(r"\d+", match.group(1)))
-        # Bracketed source labels such as [policy.pdf, page 2] are citations,
-        # not numeric factual claims. Remove all bracketed citation markers.
-        claim = re.sub(r"\[[^\]\n]*\]", " ", sentence)
-        claim = re.sub(r"\((?:pages?|pp?\.|evidence|source)\s*\d+(?:\s*[-–]\s*\d+)?[^)]*\)", " ", claim, flags=re.I)
-        claim = re.sub(r"\b(?:pages?|pp?\.|evidence)\s*\d+(?:\s*[-–]\s*\d+)?\b", " ", claim, flags=re.I)
-        claim = re.sub(r"\b(?:tables?|chapters?|sections?|slides?|rows?|figures?|fig\.)\s*\d+(?:\s*[-–]\s*\d+)?\b", " ", claim, flags=re.I)
-        claim = re.sub(r"\((?:tables?|chapters?|sections?|slides?|rows?|figures?|fig\.)\s*\d+(?:\s*[-–]\s*\d+)?[^)]*\)", " ", claim, flags=re.I)
-        # Strip list-item ordinals (e.g. "1. ", "(1) ", or trailing ": 1")
-        claim = re.sub(r"(?:^|\n)\s*(?:\(\d{1,2}\)|\d{1,2}\s*[.)])\s*", " ", claim)
-        claim = re.sub(r":\s*\d{1,2}\s*$", ":", claim)
+        # Strip citations, page/section/figure/table structural labels, and ordinals.
+        claim = strip_non_claim_numeric_labels(sentence)
         if re.fullmatch(r"[\s\d.)(:;-]*", claim):
             continue
         numbers = re.findall(r"(?<![\w])[-+]?\d[\d,]*(?:\.\d+)?%?(?![\w])", claim)
@@ -208,6 +215,8 @@ def validate_numeric_claims(answer: str, evidence: list[dict], question: str = "
             r"(?<![\w])[-+]?\d[\d,]*(?:\.\d+)?%?(?![\w])", cited_text
         )
         supported = {canonical(value) for value in evidence_numbers}
+        if re.search(r"(?:\|\s*—|—\s*\||\b(?:nil|none)\b)", cited_text, re.I):
+            supported.add(("0", False))
         _add_scaled_evidence_values(cited_text, supported)
 
         is_calc_sentence = is_arithmetic_question or bool(_ARITHMETIC_CUE.search(sentence))

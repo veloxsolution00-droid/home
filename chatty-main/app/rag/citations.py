@@ -375,9 +375,8 @@ def realign_numeric_citations(answer: str, sources: list[dict], question: str = 
         ]
         valid_refs = [r for r in existing_refs if 1 <= r <= len(sources)]
 
-        claim = re.sub(r"\[[^\]\n]*\]", " ", sentence)
-        claim = re.sub(r"\((?:page|p\.)\s*\d+[^)]*\)", " ", claim, flags=re.I)
-        claim = re.sub(r"\b(?:page|p\.)\s*\d+\b", " ", claim, flags=re.I)
+        from app.rag.answer_validator import strip_non_claim_numeric_labels
+        claim = strip_non_claim_numeric_labels(sentence)
         sentence_numbers = re.findall(r"(?<![\w])[-+]?\d[\d,]*(?:\.\d+)?%?(?![\w])", claim)
 
         if not sentence_numbers:

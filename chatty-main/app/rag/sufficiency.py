@@ -39,7 +39,7 @@ from __future__ import annotations
 import re
 
 from app.reasoning.conflict_resolver import inspect_conflicts
-from app.retrieval.evidence_selector import _terms
+from app.retrieval.evidence_selector import _ACRONYM_REGEXES, _terms, matching_acronym_tokens
 
 # Deterministic thresholds. They are module constants rather than environment
 # flags so the behaviour is identical in every deployment and reproducible
@@ -151,7 +151,10 @@ def _contains(term: str, text: str) -> bool:
 def _present(anchor: str, text: str, numbers_only_text: str) -> bool:
     if _NUMBER.fullmatch(anchor or ""):
         return re.search(rf"(?<!\d){re.escape(anchor)}(?!\d)", numbers_only_text) is not None
-    return _contains(anchor, text)
+    if _contains(anchor, text):
+        return True
+    patterns = _ACRONYM_REGEXES.get(anchor)
+    return bool(patterns and any(pat.search(text) for pat in patterns))
 
 
 _MONTHS_DAYS = {
@@ -208,6 +211,7 @@ def assess_evidence_sufficiency(question: str, hits: list[dict] | None) -> dict:
 
     required = _content_terms(question)
     evidence_stems = {_stem(token) for token in _SPLIT_TERMS.findall(lowered)}
+    evidence_stems.update(matching_acronym_tokens(lowered))
     covered = {term for term in required if term in evidence_stems}
     term_coverage = len(covered) / len(required) if required else None
 

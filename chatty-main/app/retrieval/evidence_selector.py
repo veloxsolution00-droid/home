@@ -13,10 +13,51 @@ _MULTI_DOCUMENT = re.compile(
     r"\b(compare|comparison|contrast|differences?|differ|versus|vs\.?|each|"
     r"respectively|both|across|which documents?|every)\b", re.I)
 
+ACRONYM_PHRASES: dict[str, tuple[str, ...]] = {
+    "ceo": ("chief executive officer",),
+    "cfo": ("chief financial officer",),
+    "cto": ("chief technology officer", "chief technical officer"),
+    "coo": ("chief operating officer",),
+    "cio": ("chief information officer",),
+    "evp": ("executive vice president",),
+    "svp": ("senior vice president",),
+    "vp": ("vice president",),
+    "eps": ("earnings per share",),
+    "ebitda": (
+        "earnings before interest, taxes, depreciation, and amortization",
+        "earnings before interest, taxes, depreciation and amortization",
+    ),
+    "yoy": ("year-over-year", "year over year"),
+    "qoq": ("quarter-over-quarter", "quarter over quarter"),
+    "gaap": ("generally accepted accounting principles",),
+    "sec": ("securities and exchange commission",),
+    "roi": ("return on investment",),
+    "roe": ("return on equity",),
+    "roa": ("return on assets",),
+}
+_ACRONYM_REGEXES: dict[str, tuple[re.Pattern[str], ...]] = {
+    acr: tuple(re.compile(rf"\b{re.escape(phrase)}\b", re.I) for phrase in phrases)
+    for acr, phrases in ACRONYM_PHRASES.items()
+}
+
+
+def matching_acronym_tokens(text: str) -> set[str]:
+    """Return canonical acronyms (e.g. 'ceo', 'cfo') whose spelled-out titles appear in `text`."""
+    normalized = re.sub(r"\s+", " ", text or "")
+    if not normalized.strip():
+        return set()
+    return {
+        acr
+        for acr, patterns in _ACRONYM_REGEXES.items()
+        if any(pat.search(normalized) for pat in patterns)
+    }
+
 
 def _terms(text):
-    return {t.lower() for t in re.findall(r"[\w-]+", text or "", flags=re.UNICODE)
-            if len(t) > 2 and t.lower() not in _STOP}
+    tokens = {t.lower() for t in re.findall(r"[\w-]+", text or "", flags=re.UNICODE)
+              if len(t) > 2 and t.lower() not in _STOP}
+    tokens.update(matching_acronym_tokens(text))
+    return tokens
 
 
 def _doc_key(item):
