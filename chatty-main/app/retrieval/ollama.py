@@ -763,6 +763,15 @@ def embed_query(text):
 _MODEL_KEEP_ALIVE = "30m"
 
 
+def _configured_keep_alive() -> int | str:
+    raw = str(getattr(settings, "ollama_keep_alive", _MODEL_KEEP_ALIVE) or _MODEL_KEEP_ALIVE).strip()
+    if raw == "-1":
+        return -1
+    if raw.lstrip("-").isdigit():
+        return int(raw)
+    return raw
+
+
 def generate(prompt, num_predict=None, model=None, format=None, system_prompt=None):
     """Run one completion, capped so a small model cannot ramble on CPU.
 
@@ -824,7 +833,7 @@ def generate(prompt, num_predict=None, model=None, format=None, system_prompt=No
             "model": target_model,
             "prompt": prompt,
             "stream": False,
-            "keep_alive": _MODEL_KEEP_ALIVE,
+            "keep_alive": _configured_keep_alive(),
             "options": options,
             **({"system": system_prompt} if system_prompt else {}),
             **({"format": format} if format else {}),

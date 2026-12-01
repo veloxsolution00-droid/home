@@ -267,11 +267,14 @@ def rerank(query: str, hits: list[dict], limit: int | None = None) -> list[dict]
                     factor *= 1.18
                     item["_pin_boost"] = max(float(item.get("_pin_boost") or 0.0), 0.25)
                     break
-            if re.search(r"\b(?:governor|deputy\s+governors?)\b", q_low) and re.search(
-                r"(?:^|\n)\s*GOVERNOR\s*[:\n\s]+[A-Z][a-z]+", text
-            ):
-                factor *= 1.15
-                item["_pin_boost"] = max(float(item.get("_pin_boost") or 0.0), 0.25)
+            # Generic role/roster header boost: if query asks for a role/title (e.g. "Who is the <Role>?")
+            # and text presents a matching uppercase/colon heading followed by a proper name, modestly pin it.
+            role_match = re.search(r"\b(?:who\s+(?:is|was|are|were)\s+(?:the\s+)?|current\s+)([a-z][a-z\s-]{2,28}?)(?:\s+(?:in|of|at|for)\b|\?|$)", q_low)
+            if role_match and len(role_match.group(1).strip()) >= 3:
+                role_phrase = r"\s+".join(re.escape(w) for w in role_match.group(1).strip().split())
+                if re.search(rf"(?:^|\n)\s*{role_phrase}s?\s*[:\n\s]+[A-Z][a-z]+", text, re.I):
+                    factor *= 1.15
+                    item["_pin_boost"] = max(float(item.get("_pin_boost") or 0.0), 0.25)
         # Metadata-aware boost: honor explicit section headings and structured tables cleanly.
         sec_heading = str(meta.get("section_heading") or "").strip().lower()
         if sec_heading and q_terms:
@@ -283,6 +286,27 @@ def rerank(query: str, hits: list[dict], limit: int | None = None) -> list[dict]
             q_low,
         ):
             factor *= 1.12
+        # Period & metric-basis alignment cues
+        q_years = set(re.findall(r"\b(?:1[5-9]\d{2}|20\d{2})\b", q_low))
+        if len(q_years) == 1 and not re.search(r"\b(?:compare|comparison|versus|vs\.?|trend|growth|change)\b", q_low):
+            target_y = next(iter(q_years))
+            t_years = set(re.findall(r"\b(?:1[5-9]\d{2}|20\d{2})\b", text))
+            if target_y in t_years:
+                factor *= 1.08
+            elif t_years and target_y not in t_years:
+                factor *= 0.90
+        if re.search(r"\bnon[-\s]?gaap\b", q_low):
+            if re.search(r"\bnon[-\s]?gaap\b", text, re.I):
+                factor *= 1.12
+            elif re.search(r"\bgaap\b", text, re.I):
+                factor *= 0.86
+        elif re.search(r"\bgaap\b", q_low):
+            if re.search(r"\bgaap\b", text, re.I) and not re.search(r"\bnon[-\s]?gaap\b", text, re.I):
+                factor *= 1.10
+        if re.search(r"\bdiluted\b", q_low) and re.search(r"\bbasic\b", text, re.I) and not re.search(r"\bdiluted\b", text, re.I):
+            factor *= 0.88
+        elif re.search(r"\bbasic\b", q_low) and re.search(r"\bdiluted\b", text, re.I) and not re.search(r"\bbasic\b", text, re.I):
+            factor *= 0.88
         if not about_ocr and re.search(r"visual\s+ocr$", loc, re.I):
             page_key = (
                 str(meta.get("document_id") or ""),

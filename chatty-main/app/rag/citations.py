@@ -490,7 +490,35 @@ def realign_numeric_citations(answer: str, sources: list[dict], question: str = 
     return " ".join(repaired)
 
 
-def validate_citation_references(answer: str, source_count: int, source_labels: list[str] | None = None) -> dict:
+def _filter_document_section_sentences(answer: str) -> list[str]:
+    """Return sentences expected to carry [n] document citations when mixed provenance headers exist."""
+    doc_sentences: list[str] = []
+    in_general_section = False
+    for raw_line in (answer or "").splitlines():
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        heading_low = re.sub(r"[*_#:()]+", " ", stripped).strip().lower()
+        heading_low = re.sub(r"\s+", " ", heading_low)
+        if heading_low.startswith(("additional general knowledge", "general knowledge", "synthesis interpretation", "synthesis & interpretation", "comparison & synthesis", "model interpretation")) and len(heading_low) <= 45:
+            in_general_section = True
+            continue
+        if heading_low.startswith(("from the uploaded document", "from the document", "document evidence")) and len(heading_low) <= 45:
+            in_general_section = False
+            continue
+        if in_general_section:
+            continue
+        doc_sentences.extend(_sentences(stripped))
+    return doc_sentences
+
+
+def validate_citation_references(
+    answer: str,
+    source_count: int,
+    source_labels: list[str] | None = None,
+    *,
+    allow_uncited_general: bool = False,
+) -> dict:
     """Validate numeric evidence references [1], [2], etc.; report, do not guess."""
     answer = answer or ""
     # Accept both individual references ([1] [2]) and a comma-separated list
@@ -544,26 +572,29 @@ def validate_citation_references(answer: str, source_count: int, source_labels: 
     # is a coverage gap even when the answer contains one valid citation. List
     # lead-ins and bare enumerators are structural, not factual, so they do not
     # need a citation of their own.
-    factual = [s for s in _sentences(answer)
+    if allow_uncited_general and source_count > 0:
+        target_sentences = _filter_document_section_sentences(answer)
+    elif allow_uncited_general and source_count == 0:
+        target_sentences = []
+    else:
+        target_sentences = _sentences(answer)
+    factual = [s for s in target_sentences
                if _content_words(s) >= 3 and not _is_structural_fragment(s)]
     uncited = [s[:120] for s in factual if not _NUMERIC_REF.search(s)]
-    coverage = round(1 - (len(uncited) / len(factual)), 3) if factual else 0.0
-    # The answer/verifier contract uses passage numbers, not display filenames.
-    # A filename label may be recognized for diagnostics, but it cannot map a
-    # claim to an exact evidence block and therefore cannot satisfy citation
-    # coverage or the presence requirement on its own.
+    if allow_uncited_general and source_count == 0:
+        coverage = 1.0
+    else:
+        coverage = round(1 - (len(uncited) / len(factual)), 3) if factual else 0.0
     present = bool(refs)
-    # Separate two independent questions:
-    #  * references_valid: every citation the answer does carry is legal (in
-    #    range, not a phantom label, not an unknown filename) and at least one
-    #    citation is present. This is what makes an answer trustworthy enough to
-    #    return at all.
-    #  * fully_cited: additionally, every factual sentence carries a citation.
-    # Treating the second as a hard requirement discarded correct, evidence-
-    # grounded answers whenever the local model omitted a single citation.
     prose_without_cites = _BRACKET_SEGMENT.sub(" ", answer)
     has_substantive_text = bool(re.search(r"[A-Za-z0-9]{2,}", prose_without_cites))
-    references_valid = bool(present and has_substantive_text and not invalid and not unknown_labels and not phantom)
+    if allow_uncited_general and source_count == 0:
+        references_valid = bool(has_substantive_text and not invalid and not unknown_labels and not phantom)
+    elif allow_uncited_general:
+        doc_requires_cite = len(factual) > 0
+        references_valid = bool((present or not doc_requires_cite) and has_substantive_text and not invalid and not unknown_labels and not phantom)
+    else:
+        references_valid = bool(present and has_substantive_text and not invalid and not unknown_labels and not phantom)
     fully_cited = coverage == 1.0
     return {
         "valid": references_valid and fully_cited,

@@ -14,12 +14,27 @@ import TiltCard from './TiltCard.jsx'
 import logoDark from '../assets/logo_dark.png'
 import logoLight from '../assets/logo_light.png'
 
+const SOURCE_MODE_LABELS = {
+  general_knowledge: 'General Chat',
+  single_document: 'Selected Document',
+  multi_document: 'Multiple Documents',
+  mixed_document_and_general: 'Document + General Knowledge',
+}
+
+const PROVENANCE_LABELS = {
+  document_supported: 'Document Supported',
+  general_knowledge: 'General Knowledge',
+  model_interpretation: 'Model Interpretation',
+}
+
 export default function ChatMessage({ message, theme = 'light' }) {
   const isUser = message.role === 'user'
   const data = message.data || {}
   const sources = data.sources || data.citations || []
   const retrieval = data.retrieval || {}
   const confidence = data.confidence || {}
+  const sourceMode = data.source_mode || message.source_mode
+  const sourceModeLabel = SOURCE_MODE_LABELS[sourceMode] || null
 
   return (
     <motion.div
@@ -57,6 +72,11 @@ export default function ChatMessage({ message, theme = 'light' }) {
                     : data.answerability === 'unanswerable'
                       ? 'Not Found'
                       : 'Answered'}
+              </span>
+            )}
+            {!isUser && sourceModeLabel && (
+              <span className="mode-badge" title="Answer source mode">
+                {sourceModeLabel}
               </span>
             )}
             {!isUser && data.response_seconds != null && (
@@ -215,6 +235,11 @@ export default function ChatMessage({ message, theme = 'light' }) {
                           <div className="claim-item" key={i}>
                             <div className="claim-meta">
                               <b>{c.claim_id || `Claim ${i + 1}`}</b>
+                              {c.provenance && (
+                                <span className={`mode-badge provenance-${c.provenance}`}>
+                                  {PROVENANCE_LABELS[c.provenance] || c.provenance}
+                                </span>
+                              )}
                               <span className={`claim-status ${String(c.status || '').toLowerCase()}`}>
                                 {c.status}
                               </span>

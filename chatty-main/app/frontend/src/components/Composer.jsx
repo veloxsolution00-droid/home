@@ -51,15 +51,17 @@ export default function Composer({
       {/* Scope and Mode Controls Bar */}
       <div className="composer-controls-bar">
         <div className="control-group">
-          <label className="control-label">SCOPE</label>
+          <label className="control-label">MODE</label>
           <select
             className="chat-select"
             value={scopeMode}
             onChange={e => setScopeMode(e.target.value)}
           >
+            <option value="auto">Automatic mode</option>
+            <option value="general">General chat</option>
             <option value="selected">Selected document</option>
-            <option value="compare">Compare documents</option>
-            <option value="collection">All indexed documents</option>
+            <option value="compare">Multiple documents</option>
+            <option value="collection">All uploaded documents</option>
           </select>
         </div>
 
@@ -98,10 +100,28 @@ export default function Composer({
           </div>
         )}
 
+        {scopeMode === 'auto' && (
+          <div className="collection-indicator">
+            <BookOpen size={13} />
+            <span>
+              {indexedDocs.length > 0
+                ? `Smart routing active (${indexedDocs.length} document${indexedDocs.length === 1 ? '' : 's'} available)`
+                : 'Smart routing active · General chat ready'}
+            </span>
+          </div>
+        )}
+
+        {scopeMode === 'general' && (
+          <div className="collection-indicator">
+            <BookOpen size={13} />
+            <span>Answering from general knowledge (documents skipped)</span>
+          </div>
+        )}
+
         {scopeMode === 'collection' && (
           <div className="collection-indicator">
             <BookOpen size={13} />
-            <span>All {indexedDocs.length} indexed files active</span>
+            <span>Searching all {indexedDocs.length} indexed files</span>
           </div>
         )}
       </div>
@@ -153,10 +173,14 @@ export default function Composer({
           onKeyDown={handleKeyDown}
           placeholder={
             !canAsk
-              ? 'Upload and index at least one document to start a conversation…'
+              ? scopeMode === 'compare'
+                ? 'Select at least two documents above to compare…'
+                : 'Upload or select a document for document-only mode…'
               : isSending
-              ? 'DOC AI is analyzing your documents…'
-              : 'Ask anything about your documents… (Enter to send, Shift+Enter for newline)'
+              ? 'DOC AI is preparing your answer…'
+              : scopeMode === 'general'
+              ? 'Ask any general question… (Enter to send, Shift+Enter for newline)'
+              : 'Ask a general question or ask about your documents… (Enter to send, Shift+Enter for newline)'
           }
           disabled={!canAsk}
           rows={1}

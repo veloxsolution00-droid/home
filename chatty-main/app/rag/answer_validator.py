@@ -251,8 +251,16 @@ def strip_non_claim_numeric_labels(text: str) -> str:
     return claim
 
 
-def validate_answer(answer: str, source_count: int, source_labels: list[str] | None = None) -> dict:
-    return validate_citation_references(answer, source_count, source_labels)
+def validate_answer(
+    answer: str,
+    source_count: int,
+    source_labels: list[str] | None = None,
+    *,
+    allow_uncited_general: bool = False,
+) -> dict:
+    return validate_citation_references(
+        answer, source_count, source_labels, allow_uncited_general=allow_uncited_general
+    )
 
 
 def validate_numeric_claims(answer: str, evidence: list[dict], question: str = "") -> dict:

@@ -29,10 +29,10 @@ def test_how_many_document_facts_stay_on_retrieval_path():
 def test_query_variants_expand_document_form_and_group_wording():
     from app.rag.planner import query_variants
 
-    record_variants = query_variants("What kinds of records make up Dracula's narrative?")
-    assert any("journals" in value and "letters" in value for value in record_variants)
-    group_variants = query_variants("What club did Benjamin Franklin found in Philadelphia?")
-    assert any("association" in value and "mutual improvement" in value for value in group_variants)
+    record_variants = query_variants("What kinds of records make up the narrative?")
+    assert any("documents" in value and "accounts" in value for value in record_variants)
+    group_variants = query_variants("What club was founded to organize mutual aid?")
+    assert any("association" in value and "organization" in value for value in group_variants)
 
 
 def test_each_question_about_multiple_named_people_uses_comparison_guidance():

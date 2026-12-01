@@ -267,7 +267,10 @@ class Settings(BaseSettings):
 
     llm_backend: str = "ollama"  # "ollama" (remote GPU) or "llama_cpp"
     require_remote_ollama: bool = True
-    allow_lan_access: bool = True
+    allow_lan_access: bool = False
+    api_access_token: str = ""
+    rate_limit_requests_per_minute: int = 120
+    ollama_keep_alive: str = "30m"
     embedding_backend: str = "onnx"  # "onnx" (local 384d) or "ollama" (remote GPU)
     embedding_model_path: str = "./models/embeddings/bge-small-en-v1.5-int8"
     reranker_backend: str = "onnx"  # "onnx" or "sentence_transformers"

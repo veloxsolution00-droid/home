@@ -194,7 +194,7 @@ def main():
     args = parser.parse_args()
 
     from app.core.config import settings, validate_ollama_runtime_config
-    allow_lan = bool(getattr(settings, "allow_lan_access", True)) and not args.local_only
+    allow_lan = bool(getattr(settings, "allow_lan_access", False)) and not args.local_only
     bind_host = "0.0.0.0" if allow_lan else BACKEND_HOST
     ui_host = "0.0.0.0" if allow_lan else "127.0.0.1"
 

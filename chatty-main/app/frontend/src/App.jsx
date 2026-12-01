@@ -36,7 +36,7 @@ export default function App() {
   const [notice, setNotice] = useState(null)
 
   // Scope & response modes
-  const [scopeMode, setScopeMode] = useState('selected')
+  const [scopeMode, setScopeMode] = useState('auto')
   const [responseMode, setResponseMode] = useState('normal')
   const [selectedIds, setSelectedIds] = useState([])
 
@@ -93,15 +93,17 @@ export default function App() {
   // Filter indexed documents
   const indexedDocs = useMemo(() => documents.filter(isIndexed), [documents])
   const activeIds = useMemo(() => {
-    if (scopeMode === 'collection') return []
+    if (scopeMode === 'collection' || scopeMode === 'auto' || scopeMode === 'general') return []
     return selectedIds.filter(id => indexedDocs.some(d => d.document_id === id)).sort()
   }, [scopeMode, selectedIds, indexedDocs])
 
   const canAsk =
-    indexedDocs.length > 0 &&
-    (scopeMode === 'collection' ||
-      (scopeMode === 'selected' && activeIds.length > 0) ||
-      (scopeMode === 'compare' && activeIds.length >= 2))
+    scopeMode === 'auto' ||
+    scopeMode === 'general' ||
+    (indexedDocs.length > 0 &&
+      (scopeMode === 'collection' ||
+        (scopeMode === 'selected' && activeIds.length > 0) ||
+        (scopeMode === 'compare' && activeIds.length >= 2)))
 
   const activeJobs = useMemo(
     () =>
@@ -314,6 +316,13 @@ export default function App() {
         role: m.role,
         content: String(m.content).slice(0, 2000),
         scope_fingerprint: m.scope_fingerprint,
+        source_mode: m.data?.source_mode || m.source_mode,
+        sources: Array.isArray(m.data?.sources)
+          ? m.data.sources.slice(0, 4).map(s => ({
+              document_id: s.document_id,
+              filename: s.filename,
+            }))
+          : undefined,
       }))
 
     try {

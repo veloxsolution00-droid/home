@@ -37,28 +37,35 @@ ACRONYM_PHRASES: dict[str, tuple[str, ...]] = {
     "dta": ("deferred tax asset", "deferred tax assets"),
     "dtas": ("deferred tax asset", "deferred tax assets"),
     "gdp": ("gross domestic product",),
-    "rbi": ("reserve bank of india",),
     "trl": ("technology readiness level", "technical readiness level"),
     "uhc": ("universal health coverage",),
     "cpi": ("consumer price index",),
     "wpi": ("wholesale price index",),
+    "api": ("application programming interface",),
+    "sdk": ("software development kit",),
+    "sla": ("service level agreement",),
+    "kpi": ("key performance indicator", "key performance indicators"),
 }
 _ACRONYM_REGEXES: dict[str, tuple[re.Pattern[str], ...]] = {
     acr: tuple(re.compile(rf"\b{re.escape(phrase)}\b", re.I) for phrase in phrases)
     for acr, phrases in ACRONYM_PHRASES.items()
 }
+_INLINE_DEFINED_ACRONYM_RE = re.compile(r"\b[A-Z][A-Za-z&'-]+(?:\s+(?:of|and|for|the|[A-Z][A-Za-z&'-]+)){1,6}\s*\(([A-Z]{2,8})\)")
 
 
 def matching_acronym_tokens(text: str) -> set[str]:
-    """Return canonical acronyms (e.g. 'ceo', 'cfo') whose spelled-out titles appear in `text`."""
+    """Return canonical and inline-defined acronyms (e.g. 'ceo', 'fda') supported by `text`."""
     normalized = re.sub(r"\s+", " ", text or "")
     if not normalized.strip():
         return set()
-    return {
+    matched = {
         acr
         for acr, patterns in _ACRONYM_REGEXES.items()
         if any(pat.search(normalized) for pat in patterns)
     }
+    for m in _INLINE_DEFINED_ACRONYM_RE.finditer(normalized):
+        matched.add(m.group(1).lower())
+    return matched
 
 
 def _terms(text):

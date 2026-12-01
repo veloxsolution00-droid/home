@@ -158,7 +158,7 @@ def main() -> None:
                     backend_port = candidate_port
                     break
 
-        allow_lan = bool(getattr(settings, "allow_lan_access", True))
+        allow_lan = bool(getattr(settings, "allow_lan_access", False))
         bind_host = "0.0.0.0" if allow_lan else BACKEND_HOST
         if allow_lan:
             try:

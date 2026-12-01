@@ -718,10 +718,16 @@ def remove_indexed_chunks(document_id):
             raise
 
 
-def search_indexed_chunks(query, owner_id="local", limit=20):
+def search_indexed_chunks(query, owner_id="local", limit=20, document_id=None):
     """Return exact keyword matches without loading all document text into RAM."""
     if not query:
         return []
+    where = "chunk_search MATCH ? AND s.owner_id=?"
+    params = [query, owner_id]
+    if document_id:
+        where += " AND s.document_id=?"
+        params.append(str(document_id))
+    params.append(limit)
     sql = (
         "SELECT s.chunk_id,s.document_id,s.filename,s.source_location,s.text,"
         "p.document_name,p.evidence_id,p.parent_evidence_id,p.source_unit,p.extraction_method,"
@@ -730,17 +736,17 @@ def search_indexed_chunks(query, owner_id="local", limit=20):
         "p.table_id,p.table_metadata_json,"
         "bm25(chunk_search) AS rank "
         "FROM chunk_search AS s LEFT JOIN chunk_provenance AS p ON p.chunk_id=s.chunk_id "
-        "WHERE chunk_search MATCH ? AND s.owner_id=? ORDER BY rank LIMIT ?"
+        f"WHERE {where} ORDER BY rank LIMIT ?"
     )
     try:
         with connect() as conn:
             try:
-                rows = conn.execute(sql, (query, owner_id, limit)).fetchall()
+                rows = conn.execute(sql, tuple(params)).fetchall()
             except sqlite3.OperationalError as exc:
                 if "no such column" in str(exc).lower():
                     _ensure_provenance_and_tables_schema(conn)
                     conn.commit()
-                    rows = conn.execute(sql, (query, owner_id, limit)).fetchall()
+                    rows = conn.execute(sql, tuple(params)).fetchall()
                 else:
                     raise
             return [dict(row) for row in rows]

@@ -7,6 +7,11 @@ import unicodedata
 _HEADING = re.compile(
     r"(?m)^\s*(?:#{1,6}\s+|\d+(?:\.\d+)*[.)]?\s+[A-Z]|[A-Z][A-Z0-9 /&()_-]{3,}:\s*$|Columns:\s+)"
 )
+_SCALE_HEADER_LINE = re.compile(
+    r"^\s*\(?\s*(?:[$€£¥₹]|USD|EUR|GBP|INR)?\s*(?:amounts?\s+)?in\s+(?:thousand|million|billion)s[^)\n]{0,50}\)?\s*$",
+    re.I,
+)
+_PIPE_HEADER_LINE = re.compile(r"^\s*(?:Columns:\s+.+|[^|\n]+\|[^|\n]+)$")
 
 
 def _snap_tail(text: str, max_chars: int) -> str:
@@ -104,26 +109,63 @@ def chunk_text(text, chunk_size=1800, overlap=300):
 
     atomic: list[tuple[str | None, str]] = []
     active_header: str | None = None
+    active_scale: str | None = None
+    active_table_cols: str | None = None
     for block in blocks:
-        first_line = block.splitlines()[0].strip() if block else ""
-        if _HEADING.match(first_line) and len(first_line) <= 180:
+        lines_b = [ln.strip() for ln in block.splitlines() if ln.strip()]
+        first_line = lines_b[0] if lines_b else ""
+        if _HEADING.match(first_line) and len(first_line) <= 180 and not first_line.startswith("Columns: "):
             active_header = first_line
-        elif first_line.startswith("Columns: ") and len(first_line) <= 220:
-            active_header = first_line
+            active_scale = None
+            active_table_cols = None
+        for ln in lines_b[:4]:
+            if _SCALE_HEADER_LINE.match(ln) and len(ln) <= 120:
+                active_scale = ln
+            elif ln.startswith("Columns: ") and len(ln) <= 220:
+                active_table_cols = ln
+            elif (
+                _PIPE_HEADER_LINE.match(ln)
+                and len(ln) <= 220
+                and re.search(r"\b(?:FY\s*)?20\d{2}\b|\b(?:Metric|Item|Description|Category|Quarter|Period)\b", ln, re.I)
+                and not re.match(r"^Row\s+\d+:", ln)
+            ):
+                active_table_cols = ln
+
+        prefix_parts = [p for p in (active_header, active_scale, active_table_cols) if p]
+        # Avoid duplicating if prefix equals block start
+        combined_prefix = "\n".join(dict.fromkeys(prefix_parts))
+        if len(combined_prefix) + 2 >= chunk_size // 2:
+            combined_prefix = active_table_cols or active_header or ""
 
         if len(block) <= chunk_size:
-            atomic.append((active_header, block))
+            # Attach header/scale context if this is a continuation table block missing its scale/columns
+            block_out = block
+            if (
+                active_table_cols
+                and "|" in block
+                and active_table_cols not in block
+                and len(combined_prefix) + 1 + len(block) <= chunk_size
+            ):
+                block_out = f"{combined_prefix}\n{block}"
+            elif (
+                active_scale
+                and "|" in block
+                and active_scale not in block
+                and len(active_scale) + 1 + len(block) <= chunk_size
+            ):
+                block_out = f"{active_scale}\n{block}"
+            atomic.append((combined_prefix or active_header, block_out))
         else:
             split_budget = chunk_size
             prefix = ""
-            if active_header and not block.startswith(active_header) and len(active_header) + 2 < chunk_size // 2:
-                prefix = active_header
+            if combined_prefix and not block.startswith(combined_prefix) and len(combined_prefix) + 2 < chunk_size // 2:
+                prefix = combined_prefix
                 split_budget = max(1, chunk_size - len(prefix) - 1)
             for idx, piece in enumerate(_split_long_block(block, split_budget, overlap=overlap)):
                 if idx > 0 and prefix and not piece.startswith(prefix) and len(prefix) + 1 + len(piece) <= chunk_size:
-                    atomic.append((active_header, f"{prefix}\n{piece}"))
+                    atomic.append((combined_prefix or active_header, f"{prefix}\n{piece}"))
                 else:
-                    atomic.append((active_header, piece))
+                    atomic.append((combined_prefix or active_header, piece))
 
     result: list[str] = []
     current = ""

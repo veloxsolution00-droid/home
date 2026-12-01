@@ -378,31 +378,114 @@ def _iter_office_visual_text(source, suffix: str, audit: dict | None = None):
             audit["warnings"].append(f"Could not inspect embedded Office visual assets: {exc}")
 
 
-def _extract_html_text(raw_html: str) -> str:
-    from html.parser import HTMLParser
+from html.parser import HTMLParser as _BaseHTMLParser
 
-    class _SimpleHTMLText(HTMLParser):
-        def __init__(self):
-            super().__init__()
-            self.parts: list[str] = []
-            self.skip_depth = 0
 
-        def handle_starttag(self, tag, attrs):
-            if tag.lower() in ("script", "style", "noscript"):
-                self.skip_depth += 1
+class _StructuredHTMLParser(_BaseHTMLParser):
+    """Stream-friendly HTML parser preserving headings (h1-h6), blocks, lists, and table rows."""
 
-        def handle_endtag(self, tag):
-            if tag.lower() in ("script", "style", "noscript") and self.skip_depth:
+    _HEADING_TAGS = {"h1": "#", "h2": "##", "h3": "###", "h4": "####", "h5": "#####", "h6": "######"}
+    _BLOCK_TAGS = {"p", "div", "section", "article", "header", "footer", "main", "blockquote", "pre", "li", "br"}
+
+    def __init__(self):
+        super().__init__()
+        self.lines: list[str] = []
+        self.pending_chars = 0
+        self.skip_depth = 0
+        self._heading_prefix: str | None = None
+        self._heading_buf: list[str] = []
+        self._in_tr = False
+        self._in_cell = False
+        self._row_cells: list[str] = []
+        self._cell_buf: list[str] = []
+        self._text_buf: list[str] = []
+
+    def _flush_text_buf(self) -> None:
+        raw = re.sub(r"\s+", " ", "".join(self._text_buf)).strip()
+        self._text_buf.clear()
+        if raw:
+            self.lines.append(raw)
+            self.pending_chars += len(raw) + 1
+
+    def handle_starttag(self, tag, attrs):
+        t = tag.lower()
+        if t in ("script", "style", "noscript"):
+            self.skip_depth += 1
+            return
+        if self.skip_depth:
+            return
+        if t in self._HEADING_TAGS:
+            self._flush_text_buf()
+            self._heading_prefix = self._HEADING_TAGS[t]
+            self._heading_buf = []
+        elif t == "tr":
+            self._flush_text_buf()
+            self._in_tr = True
+            self._row_cells = []
+        elif t in ("td", "th") and self._in_tr:
+            self._in_cell = True
+            self._cell_buf = []
+        elif t in self._BLOCK_TAGS:
+            self._flush_text_buf()
+            if t == "li":
+                self._text_buf.append("- ")
+
+    def handle_endtag(self, tag):
+        t = tag.lower()
+        if t in ("script", "style", "noscript"):
+            if self.skip_depth:
                 self.skip_depth -= 1
+            return
+        if self.skip_depth:
+            return
+        if t in self._HEADING_TAGS and self._heading_prefix is not None:
+            heading = re.sub(r"\s+", " ", "".join(self._heading_buf)).strip()
+            if heading:
+                line = f"{self._heading_prefix} {heading}"
+                self.lines.append(line)
+                self.pending_chars += len(line) + 1
+            self._heading_prefix = None
+            self._heading_buf = []
+        elif t in ("td", "th") and self._in_cell:
+            cell = _clean_cell("".join(self._cell_buf))
+            self._row_cells.append(cell)
+            self._in_cell = False
+            self._cell_buf = []
+        elif t == "tr" and self._in_tr:
+            if any(c.strip() for c in self._row_cells):
+                row_line = " | ".join(self._row_cells)
+                self.lines.append(row_line)
+                self.pending_chars += len(row_line) + 1
+            self._in_tr = False
+            self._in_cell = False
+            self._row_cells = []
+        elif t in self._BLOCK_TAGS:
+            self._flush_text_buf()
 
-        def handle_data(self, data):
-            if not self.skip_depth and data:
-                self.parts.append(data)
+    def handle_data(self, data):
+        if self.skip_depth or not data:
+            return
+        if self._heading_prefix is not None:
+            self._heading_buf.append(data)
+        elif self._in_cell:
+            self._cell_buf.append(data)
+        else:
+            self._text_buf.append(data)
 
-    parser = _SimpleHTMLText()
+    def take(self, *, final: bool = False) -> str:
+        if final:
+            self._flush_text_buf()
+        out = "\n".join(self.lines)
+        self.lines = []
+        self.pending_chars = 0
+        return out
+
+
+def _extract_html_text(raw_html: str) -> str:
+    parser = _StructuredHTMLParser()
     parser.feed(raw_html)
     parser.close()
-    return "\n".join(line.strip() for line in "".join(parser.parts).splitlines() if line.strip())
+    return parser.take(final=True)
 
 
 def _read_ole2_streams(data: bytes) -> dict[str, bytes]:
@@ -853,8 +936,18 @@ def iter_extract(path: str | Path, content: bytes | None = None, progress_callba
             if progress_callback:
                 progress_callback("Extraction", 10 + int(25 * child_index / child_count), f"Reading DOCX element {child_index}/{child_count}")
             if child.tag.endswith('}p'):
-                para=Paragraph(child, doc)
-                if para.text.strip(): paragraph_buffer.append(para.text.strip())
+                para = Paragraph(child, doc)
+                ptxt = para.text.strip()
+                if ptxt:
+                    style_name = str(getattr(getattr(para, "style", None), "name", "") or "")
+                    h_m = re.match(r"Heading\s*(\d)", style_name, re.I)
+                    if h_m:
+                        level = min(6, max(1, int(h_m.group(1))))
+                        paragraph_buffer.append(f"{'#' * level} {ptxt}")
+                    elif style_name.lower() == "title":
+                        paragraph_buffer.append(f"# {ptxt}")
+                    else:
+                        paragraph_buffer.append(ptxt)
             elif child.tag.endswith('}tbl'):
                 b=flush_paragraphs()
                 if b: yield b
@@ -977,16 +1070,7 @@ def iter_extract(path: str | Path, content: bytes | None = None, progress_callba
                 try:
                     value=part.get_content()
                     if part.get_content_type() == 'text/html':
-                        from html.parser import HTMLParser
-                        class _MailHTML(HTMLParser):
-                            def __init__(self): super().__init__(); self.parts=[]; self.skip=0
-                            def handle_starttag(self, tag, attrs):
-                                if tag.lower() in ("script", "style", "noscript"): self.skip += 1
-                            def handle_endtag(self, tag):
-                                if tag.lower() in ("script", "style", "noscript") and self.skip: self.skip -= 1
-                            def handle_data(self,data):
-                                if not self.skip: self.parts.append(data)
-                        parser=_MailHTML(); parser.feed(value); parser.close(); value='\n'.join(parser.parts)
+                        value = _extract_html_text(str(value))
                     if value: body.append(str(value))
                 except Exception: pass
         b=_block(('Subject: '+str(message.get('Subject'))+'\n' if message.get('Subject') else '')+'\n'.join(body), 'email body')
@@ -996,30 +1080,8 @@ def iter_extract(path: str | Path, content: bytes | None = None, progress_callba
         from striprtf.striprtf import rtf_to_text
         text = rtf_to_text((raw if raw is not None else path.read_bytes()).decode('utf-8', errors='replace'))
     elif suffix in {'.html','.htm'}:
-        from html.parser import HTMLParser
         import codecs
-        class TextParser(HTMLParser):
-            def __init__(self):
-                super().__init__()
-                self.parts = []
-                self.pending_chars = 0
-                self.skip_depth = 0
-            def handle_starttag(self, tag, attrs):
-                if tag.lower() in ("script", "style", "noscript"):
-                    self.skip_depth += 1
-            def handle_endtag(self, tag):
-                if tag.lower() in ("script", "style", "noscript") and self.skip_depth:
-                    self.skip_depth -= 1
-            def handle_data(self, data):
-                if not self.skip_depth:
-                    self.parts.append(data)
-                    self.pending_chars += len(data)
-            def take(self):
-                value = "\n".join(self.parts)
-                self.parts = []
-                self.pending_chars = 0
-                return value
-        parser = TextParser()
+        parser = _StructuredHTMLParser()
         decoder = codecs.getincrementaldecoder("utf-8")("replace")
         section = 0
         if raw is not None:
@@ -1042,7 +1104,7 @@ def iter_extract(path: str | Path, content: bytes | None = None, progress_callba
                             yield value
         parser.feed(decoder.decode(b"", final=True))
         parser.close()
-        final_text = _block(parser.take(), f"HTML section {section + 1}")
+        final_text = _block(parser.take(final=True), f"HTML section {section + 1}")
         if final_text:
             yield final_text
         return
@@ -1241,7 +1303,7 @@ def ingest(path: str, content: bytes | None = None, owner_id: str = "local", pro
                 block_count += 1
                 block_hash = hashlib.sha256(block_text.encode("utf-8")).hexdigest()
                 block_id = hashlib.sha256(
-                    f"{document_id}|block|{block_count}|{location}|{block_hash}".encode("utf-8")
+                    f"{digest}|block|{block_count}|{location}|{block_hash}".encode("utf-8")
                 ).hexdigest()
                 ocr_locations = set(extraction_audit.get("ocr_source_units", []))
                 if "Embedded image OCR" in location:
@@ -1277,7 +1339,7 @@ def ingest(path: str, content: bytes | None = None, owner_id: str = "local", pro
                 for chunk_ordinal, chunk in enumerate(block_chunks):
                     chunk_hash = hashlib.sha256(chunk.encode("utf-8")).hexdigest()
                     evidence_id = hashlib.sha256(
-                        f"{document_id}|chunk|{block_id}|{chunk_ordinal}|{chunk_hash}".encode("utf-8")
+                        f"{digest}|chunk|{block_id}|{chunk_ordinal}|{chunk_hash}".encode("utf-8")
                     ).hexdigest()
                     chunk_heading = derive_section_heading(chunk, prior_heading=current_heading)
                     if chunk_heading:

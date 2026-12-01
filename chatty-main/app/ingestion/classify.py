@@ -40,6 +40,25 @@ _REPORT_PATTERNS = (
     r"\btotal revenues?\b", r"\bgross margin\b", r"\bfiscal year\b",
     r"\bstockholders\b", r"\bgaap\b",
 )
+_RESEARCH_PAPER_PATTERNS = (
+    r"\babstract\b", r"\brelated work\b", r"\bexperimental setup\b",
+    r"\bablation\b", r"\bexperiments?\b", r"\bdataset\b", r"\bbaseline\b",
+    r"\breferences\b", r"\bbibliography\b", r"\btheorem\b", r"\blemma\b",
+    r"\bproposition\b", r"\barxiv\b", r"\bdoi\s*:", r"\bet al\.",
+    r"\bhypothesis\b", r"\bp-value\b",
+)
+_TECH_DOC_PATTERNS = (
+    r"\bapi\b", r"\bsdk\b", r"\bendpoint\b", r"\bhttp\b", r"\bjson\b",
+    r"\byaml\b", r"\bschema\b", r"\bauthentication\b", r"\bparameters?\b",
+    r"\bconfiguration\b", r"\benvironment variables?\b", r"\barchitecture\b",
+    r"\bspecification\b", r"\bcli\b", r"\bpayload\b", r"\bresponse code\b",
+)
+_MANUAL_PATTERNS = (
+    r"\bprerequisites?\b", r"\binstallation\b", r"\btroubleshooting\b",
+    r"\buser\s+guide\b", r"\bhandbook\b", r"\bmaintenance\b",
+    r"\bquick\s+start\b", r"\bwarning\s*:", r"\bcaution\s*:",
+    r"\bstep\s+1\b", r"\bstep\s+2\b", r"\bprocedure\b", r"\bsetup\b",
+)
 
 # Classification is strictly content- and layout-based; filenames are never used as signals.
 
@@ -90,10 +109,20 @@ def detect_document_type(text: str, filename: str = "") -> dict:
     invoice_score, invoice_hits = _count_patterns(low, _INVOICE_PATTERNS)
     legal_score, legal_hits = _count_patterns(low, _LEGAL_PATTERNS)
     report_score, report_hits = _count_patterns(low, _REPORT_PATTERNS)
+    research_score, research_hits = _count_patterns(low, _RESEARCH_PAPER_PATTERNS)
+    tech_score, tech_hits = _count_patterns(low, _TECH_DOC_PATTERNS)
+    manual_score, manual_hits = _count_patterns(low, _MANUAL_PATTERNS)
 
     # Do not bias document type by filename; classify strictly from extracted content and structure.
 
-    scores = {"invoice": invoice_score, "legal": legal_score, "report": report_score}
+    scores = {
+        "invoice": invoice_score,
+        "legal": legal_score,
+        "report": report_score,
+        "research_paper": research_score,
+        "technical_documentation": tech_score,
+        "manual": manual_score,
+    }
     best_type, best_score = max(scores.items(), key=lambda item: item[1])
 
     tabular_lines = [line for line in sample.splitlines()
@@ -123,9 +152,12 @@ def detect_document_type(text: str, filename: str = "") -> dict:
         confidence = min(0.99, 0.55 + 0.09 * best_score)
         return {"type": best_type, "confidence": round(confidence, 3),
                 "signals": {"invoice_score": invoice_score, "legal_score": legal_score,
-                            "report_score": report_score, "tabular_ratio": round(tabular_ratio, 3),
+                            "report_score": report_score, "research_score": research_score,
+                            "tech_score": tech_score, "manual_score": manual_score,
+                            "tabular_ratio": round(tabular_ratio, 3),
                             "invoice_hits": invoice_hits, "legal_hits": legal_hits,
-                            "report_hits": report_hits}}
+                            "report_hits": report_hits, "research_hits": research_hits,
+                            "tech_hits": tech_hits, "manual_hits": manual_hits}}
 
     if tabular_ratio >= 0.5:
         return {"type": "spreadsheet", "confidence": 0.7,

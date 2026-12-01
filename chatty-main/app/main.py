@@ -1,4 +1,5 @@
-import logging, os, threading, time, uuid
+import hmac, importlib.util, logging, os, threading, time, uuid
+from collections import defaultdict, deque
 from typing import Any, Literal
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -6,7 +7,7 @@ from pathlib import Path
 from fastapi import FastAPI, UploadFile, File, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 from app.core.config import settings, is_allowed_request_host
 from app.storage import database as db
@@ -32,20 +33,30 @@ class ChatMessage(BaseModel):
     role: str = Field(pattern="^(user|assistant)$")
     content: str = Field(min_length=1, max_length=2000)
     scope_fingerprint: str | None = None
+    source_mode: str | None = None
     sources: list[dict[str, Any]] | None = None
 
 class ChatRequest(BaseModel):
     question: str = Field(min_length=1, max_length=5000)
     history: list[ChatMessage] = Field(default_factory=list, max_length=8)
     session_id: str | None = None
-    scope_mode: Literal["collection", "selected", "compare"] = "collection"
+    scope_mode: Literal["collection", "selected", "compare", "general", "auto"] = "collection"
     document_ids: list[str] = Field(default_factory=list)
     response_mode: str = "normal"
     max_tokens: int | None = Field(default=None, ge=1, le=4096)
 
 def _validate_startup_generation_config() -> str | None:
-    """Enforce centralized remote Ollama configuration before starting workers or generation."""
+    """Enforce centralized remote Ollama configuration and runtime ONNX dependencies."""
     from app.core.config import validate_ollama_runtime_config
+    emb_backend = str(getattr(settings, "embedding_backend", "onnx") or "onnx").strip().lower()
+    rerank_backend = str(getattr(settings, "reranker_backend", "onnx") or "onnx").strip().lower()
+    if emb_backend == "onnx" or rerank_backend == "onnx":
+        missing_pkgs = [pkg for pkg in ("onnxruntime", "tokenizers") if importlib.util.find_spec(pkg) is None]
+        if missing_pkgs:
+            raise RuntimeError(
+                f"Missing required runtime package(s) for configured ONNX backend: {', '.join(missing_pkgs)}. "
+                "Install dependencies with: pip install -r requirements.txt"
+            )
     try:
         return validate_ollama_runtime_config(settings)
     except ValueError as exc:
@@ -58,11 +69,16 @@ def _warm_models():
     from app.retrieval.ollama import preflight_check, generate, embed
     _validate_startup_generation_config()
     try:
-        preflight_check()
+        pf = preflight_check()
         generate("Reply with one word: ready", num_predict=4)
         if str(getattr(settings, "embedding_backend", "onnx") or "").strip().lower() == "ollama":
             embed(["warmup"])
-        logger.info("Remote GPU Ollama model warmed at %s", settings.ollama_host or settings.ollama_base_url)
+        logger.info(
+            "Remote GPU Ollama model warmed: endpoint=%s model=%s gpu_status=%s",
+            pf.get("base_url") or settings.ollama_host,
+            settings.generation_model,
+            pf.get("gpu_status", "unknown"),
+        )
     except Exception:
         logger.warning("Remote Ollama warm-up deferred (network unreachable or model busy)", exc_info=True)
 
@@ -102,6 +118,10 @@ def startup_recovery():
             logger.info("Recovered %d interrupted ingestion deletion(s)", len(recovered_deletions))
     except Exception:
         logger.exception("Could not recover interrupted ingestion deletions")
+    if bool(getattr(settings, "allow_lan_access", False)) and not str(getattr(settings, "api_access_token", "") or "").strip():
+        logger.warning(
+            "ALLOW_LAN_ACCESS=true without API_ACCESS_TOKEN; set API_ACCESS_TOKEN in .env for authenticated LAN sharing."
+        )
     start_queue()
     # Warm in the background so startup stays responsive and the first question
     # does not also pay model load time.
@@ -136,17 +156,63 @@ app.add_middleware(
         r"^http://(localhost|127\.0\.0\.1|\[::1\]|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|"
         r"192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|"
         r"169\.254\.\d{1,3}\.\d{1,3}|[a-zA-Z0-9-]+(?:\.local)?)(:\d+)?$"
-    ) if getattr(settings, "allow_lan_access", True) else None,
+    ) if getattr(settings, "allow_lan_access", False) else None,
     allow_credentials=True,
     allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "Accept", "Authorization"],
 )
 
+_RATE_LOCK = threading.Lock()
+_RATE_BUCKETS: dict[str, deque[float]] = defaultdict(deque)
+
+
+@app.middleware("http")
+async def security_auth_and_rate_limit_middleware(request: Request, call_next):
+    path = request.url.path
+    norm_path = path[4:] if path.startswith("/api/") else path
+
+    # Optional Bearer / X-API-Key protection for LAN or multi-user exposure
+    configured_token = str(getattr(settings, "api_access_token", "") or "").strip()
+    is_public_path = (
+        norm_path in {"/", "/health", "/favicon.png", "/favicon.ico"}
+        or norm_path.startswith("/assets/")
+    )
+    if configured_token and not is_public_path:
+        auth_header = str(request.headers.get("authorization") or "")
+        bearer = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
+        api_key = str(request.headers.get("x-api-key") or "").strip()
+        provided = bearer or api_key
+        if not provided or not hmac.compare_digest(provided, configured_token):
+            return JSONResponse({"detail": "Authentication required"}, status_code=401)
+
+    # Bounded sliding-window rate limiter on expensive chat/upload/admin endpoints
+    limit_rpm = int(getattr(settings, "rate_limit_requests_per_minute", 120) or 0)
+    if limit_rpm > 0 and (
+        norm_path == "/chat" or norm_path == "/documents/upload" or norm_path.startswith("/admin/")
+    ):
+        client_ip = (request.client.host if request.client else "") or "local"
+        now_ts = time.monotonic()
+        cutoff = now_ts - 60.0
+        with _RATE_LOCK:
+            bucket = _RATE_BUCKETS[client_ip]
+            while bucket and bucket[0] < cutoff:
+                bucket.popleft()
+            if len(bucket) >= limit_rpm:
+                return JSONResponse(
+                    {"detail": "Rate limit exceeded; retry shortly."},
+                    status_code=429,
+                    headers={"Retry-After": "60"},
+                )
+            bucket.append(now_ts)
+
+    return await call_next(request)
+
+
 @app.middleware("http")
 async def local_and_lan_host_middleware(request: Request, call_next):
     # Restrict Host headers to loopback + private LAN hosts (reject DNS-rebinding / public hosts).
     host_header = request.headers.get("host", "")
-    if not is_allowed_request_host(host_header, allow_lan=bool(getattr(settings, "allow_lan_access", True))):
+    if not is_allowed_request_host(host_header, allow_lan=bool(getattr(settings, "allow_lan_access", False))):
         return PlainTextResponse("Invalid host header", status_code=400)
     return await call_next(request)
 
@@ -224,6 +290,7 @@ def health():
     reranker_health = {
         "available": reranker_ready,
         "active_backend": reranker_backend,
+        "onnx_installed": st_installed if reranker_backend == "onnx" else None,
         "sentence_transformers_installed": st_installed,
         "model": settings.reranker_model,
         "model_path": reranker_model_path or None,
@@ -540,7 +607,12 @@ def chat(req: ChatRequest):
             if not fingerprint:
                 docs = db.list_documents(LOCAL_OWNER_ID)
                 versions = {d["document_id"]: str(d.get("content_hash") or d.get("updated_at") or "") for d in docs}
-                target_ids = req.document_ids if req.scope_mode in ("selected", "compare") else [d["document_id"] for d in docs]
+                if req.scope_mode == "general":
+                    target_ids = []
+                elif req.scope_mode in ("selected", "compare"):
+                    target_ids = req.document_ids
+                else:
+                    target_ids = [d["document_id"] for d in docs]
                 fingerprint = build_scope_fingerprint(req.scope_mode, target_ids, versions)
 
             seed_history = [h.model_dump(exclude_none=True) for h in req.history] if req.history else []
@@ -560,6 +632,8 @@ def chat(req: ChatRequest):
                     "citations": result.get("citations", result.get("sources", [])),
                     "comparison_markdown": result.get("comparison_markdown"),
                     "claims": result.get("claims"),
+                    "source_mode": result.get("source_mode"),
+                    "document_only": result.get("document_only"),
                     "confidence": result.get("confidence"),
                     "response_mode": result.get("response_mode"),
                     "response_seconds": result.get("response_seconds"),

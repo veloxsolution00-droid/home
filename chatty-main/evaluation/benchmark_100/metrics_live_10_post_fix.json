@@ -1,0 +1,382 @@
+{
+  "tag": "live_10_post_fix",
+  "counts": {
+    "total": 10,
+    "answer_expected": 8,
+    "abstain_expected": 1,
+    "passed": 7,
+    "partial": 1,
+    "failed": 2,
+    "claims_total": 36,
+    "claims_supported": 36
+  },
+  "abstention_confusion_matrix": {
+    "TP_abstained_correctly": 1,
+    "FN_failed_to_abstain": 0,
+    "FP_false_abstention": 0,
+    "TN_answered_correctly": 8
+  },
+  "answer_quality": {
+    "answer_accuracy_pct": 70.0,
+    "answer_accuracy_ci95": [
+      39.68,
+      89.22
+    ],
+    "factual_correctness_pct": 62.5,
+    "answer_completeness_pct": 70.83,
+    "precision_pct": 100.0,
+    "recall_pct": 70.83,
+    "f1_score_pct": 82.93,
+    "faithfulness_pct": 100.0,
+    "evidence_support_rate_pct": 100.0,
+    "hallucination_rate_pct": 0.0,
+    "abstention_accuracy_pct": 100.0,
+    "partial_answer_accuracy": 0.0,
+    "partial_answer_accuracy_pct": 0.0,
+    "ambiguity_classification_accuracy_pct": 100.0,
+    "abstention_ci95": [
+      20.65,
+      100.0
+    ]
+  },
+  "retrieval_quality": {
+    "precision_at_1_pct": 75.0,
+    "precision_at_3_pct": 33.33,
+    "precision_at_5_pct": 20.0,
+    "doc_precision_at_1_pct": 100.0,
+    "doc_precision_at_3_pct": 100.0,
+    "doc_precision_at_5_pct": 100.0,
+    "chunk_hit_at_1_pct": 75.0,
+    "chunk_hit_at_3_pct": 100.0,
+    "chunk_hit_at_5_pct": 100.0,
+    "chunk_hit_rate_pct": 100.0,
+    "recall_at_1_pct": 68.75,
+    "recall_at_5_pct": 85.42,
+    "recall_at_10_pct": 85.42,
+    "recall_at_20_pct": 85.42,
+    "mrr": 0.8333,
+    "relevant_doc_retrieval_rate_pct": 100.0,
+    "relevant_chunk_retrieval_rate_pct": 100.0,
+    "context_relevance_pct": 100.0
+  },
+  "citation_quality": {
+    "citation_accuracy_pct": 75.0,
+    "citation_precision_pct": 100.0,
+    "citation_coverage_pct": 100.0,
+    "citation_accuracy_ci95": [
+      40.93,
+      92.85
+    ],
+    "citation_completeness_pct": 100.0,
+    "source_document_accuracy_pct": 100.0,
+    "page_number_accuracy_pct": 75.0,
+    "claim_to_evidence_support_rate_pct": 100.0
+  },
+  "performance": {
+    "avg_response_time_s": 12.183,
+    "p50_latency_s": 11.378,
+    "p90_latency_s": 15.741,
+    "p95_latency_s": 18.662,
+    "avg_retrieval_latency_s": 11.08,
+    "avg_generation_latency_s": 0.704,
+    "avg_verification_latency_s": 0.0,
+    "component_latencies": {
+      "embedding_latency_s": {
+        "avg_s": 0.0275,
+        "p50_s": 0.0237,
+        "p95_s": 0.0569
+      },
+      "lexical_retrieval_latency_s": {
+        "avg_s": 0.8589,
+        "p50_s": 0.9723,
+        "p95_s": 1.3031
+      },
+      "vector_retrieval_latency_s": {
+        "avg_s": 0.9478,
+        "p50_s": 0.7519,
+        "p95_s": 2.3689
+      },
+      "hybrid_fusion_latency_s": {
+        "avg_s": 0.0,
+        "p50_s": 0.0,
+        "p95_s": 0.0
+      },
+      "reranking_latency_s": {
+        "avg_s": 6.5859,
+        "p50_s": 6.2849,
+        "p95_s": 8.4185
+      },
+      "evidence_selection_latency_s": {
+        "avg_s": 0.1321,
+        "p50_s": 0.1264,
+        "p95_s": 0.257
+      },
+      "generation_latency_s": {
+        "avg_s": 0.7039,
+        "p50_s": 0.5611,
+        "p95_s": 1.7489
+      },
+      "total_end_to_end_latency_s": {
+        "avg_s": 12.1828,
+        "p50_s": 11.3776,
+        "p95_s": 18.6621
+      }
+    },
+    "total_pipeline_latency_s": 121.83,
+    "timeout_rate_pct": 0.0,
+    "peak_memory_mb": 952.0,
+    "peak_process_rss_mb": 952.0,
+    "peak_system_memory_mb": 7689.74,
+    "onnx_init_memory_mb": 647.11,
+    "avg_memory_mb": 942.86,
+    "avg_cpu_percent": 31.62,
+    "model_loading_time_s": 3.4352,
+    "embedding_throughput_texts_per_sec": 267.87,
+    "reranker_throughput_pairs_per_sec": 3.96,
+    "avg_llm_generations_per_question": 0.8
+  },
+  "reliability": {
+    "successful_request_rate_pct": 100.0,
+    "failed_request_rate_pct": 0.0,
+    "exception_rate_pct": 0.0,
+    "abstention_false_positive_rate_pct": 0.0,
+    "hallucination_frequency": 0,
+    "repeated_question_consistency_pct": 0.0,
+    "inconsistent_answer_rate_pct": 0.0,
+    "consistency_sample_count": 0
+  },
+  "by_category": {
+    "ambiguous": {
+      "count": 1,
+      "passed": 1,
+      "accuracy_pct": 100.0
+    },
+    "complex_reasoning": {
+      "count": 1,
+      "passed": 1,
+      "accuracy_pct": 100.0
+    },
+    "cross_section_reasoning": {
+      "count": 1,
+      "passed": 1,
+      "accuracy_pct": 100.0
+    },
+    "direct_factual": {
+      "count": 2,
+      "passed": 0,
+      "accuracy_pct": 0.0
+    },
+    "multi_part": {
+      "count": 1,
+      "passed": 0,
+      "accuracy_pct": 0.0
+    },
+    "numerical_and_date": {
+      "count": 1,
+      "passed": 1,
+      "accuracy_pct": 100.0
+    },
+    "semantic_understanding": {
+      "count": 1,
+      "passed": 1,
+      "accuracy_pct": 100.0
+    },
+    "spelling_and_variations": {
+      "count": 1,
+      "passed": 1,
+      "accuracy_pct": 100.0
+    },
+    "unanswerable": {
+      "count": 1,
+      "passed": 1,
+      "accuracy_pct": 100.0
+    }
+  },
+  "taxonomy_coverage": {
+    "taxonomy_version": "20-category-v1",
+    "categories": {
+      "simple_factual": {
+        "dataset_total": 3,
+        "executed": 3,
+        "passed": 1,
+        "failed": 2,
+        "accuracy_pct": 33.33,
+        "covered": true
+      },
+      "definition_and_terminology": {
+        "dataset_total": 1,
+        "executed": 1,
+        "passed": 1,
+        "failed": 0,
+        "accuracy_pct": 100.0,
+        "covered": true
+      },
+      "direct_lookup": {
+        "dataset_total": 2,
+        "executed": 2,
+        "passed": 0,
+        "failed": 2,
+        "accuracy_pct": 0.0,
+        "covered": true
+      },
+      "full_document_summarization": {
+        "dataset_total": 0,
+        "executed": 0,
+        "passed": 0,
+        "failed": 0,
+        "accuracy_pct": 0.0,
+        "covered": false
+      },
+      "section_based_summarization": {
+        "dataset_total": 1,
+        "executed": 1,
+        "passed": 1,
+        "failed": 0,
+        "accuracy_pct": 100.0,
+        "covered": true
+      },
+      "list_extraction": {
+        "dataset_total": 2,
+        "executed": 2,
+        "passed": 1,
+        "failed": 1,
+        "accuracy_pct": 50.0,
+        "covered": true
+      },
+      "technical_explanation": {
+        "dataset_total": 1,
+        "executed": 1,
+        "passed": 1,
+        "failed": 0,
+        "accuracy_pct": 100.0,
+        "covered": true
+      },
+      "procedural_question": {
+        "dataset_total": 1,
+        "executed": 1,
+        "passed": 1,
+        "failed": 0,
+        "accuracy_pct": 100.0,
+        "covered": true
+      },
+      "step_by_step_instruction": {
+        "dataset_total": 1,
+        "executed": 1,
+        "passed": 0,
+        "failed": 1,
+        "accuracy_pct": 0.0,
+        "covered": true
+      },
+      "comparison": {
+        "dataset_total": 0,
+        "executed": 0,
+        "passed": 0,
+        "failed": 0,
+        "accuracy_pct": 0.0,
+        "covered": false
+      },
+      "numerical_extraction": {
+        "dataset_total": 1,
+        "executed": 1,
+        "passed": 1,
+        "failed": 0,
+        "accuracy_pct": 100.0,
+        "covered": true
+      },
+      "table_extraction": {
+        "dataset_total": 0,
+        "executed": 0,
+        "passed": 0,
+        "failed": 0,
+        "accuracy_pct": 0.0,
+        "covered": false
+      },
+      "multi_hop_reasoning": {
+        "dataset_total": 1,
+        "executed": 1,
+        "passed": 1,
+        "failed": 0,
+        "accuracy_pct": 100.0,
+        "covered": true
+      },
+      "cross_section_cross_page": {
+        "dataset_total": 2,
+        "executed": 2,
+        "passed": 1,
+        "failed": 1,
+        "accuracy_pct": 50.0,
+        "covered": true
+      },
+      "relationship_based": {
+        "dataset_total": 0,
+        "executed": 0,
+        "passed": 0,
+        "failed": 0,
+        "accuracy_pct": 0.0,
+        "covered": false
+      },
+      "conditional_question": {
+        "dataset_total": 1,
+        "executed": 1,
+        "passed": 1,
+        "failed": 0,
+        "accuracy_pct": 100.0,
+        "covered": true
+      },
+      "scenario_based": {
+        "dataset_total": 0,
+        "executed": 0,
+        "passed": 0,
+        "failed": 0,
+        "accuracy_pct": 0.0,
+        "covered": false
+      },
+      "analytical_question": {
+        "dataset_total": 1,
+        "executed": 1,
+        "passed": 1,
+        "failed": 0,
+        "accuracy_pct": 100.0,
+        "covered": true
+      },
+      "citation_and_source_verification": {
+        "dataset_total": 0,
+        "executed": 0,
+        "passed": 0,
+        "failed": 0,
+        "accuracy_pct": 0.0,
+        "covered": false
+      },
+      "negative_ambiguous_unanswerable": {
+        "dataset_total": 2,
+        "executed": 2,
+        "passed": 2,
+        "failed": 0,
+        "accuracy_pct": 100.0,
+        "covered": true
+      }
+    },
+    "covered_category_count": 14,
+    "total_category_count": 20,
+    "missing_categories": [
+      "full_document_summarization",
+      "comparison",
+      "table_extraction",
+      "relationship_based",
+      "scenario_based",
+      "citation_and_source_verification"
+    ],
+    "unanswerable_test_coverage": {
+      "dataset": 1,
+      "executed": 1
+    },
+    "ambiguous_test_coverage": {
+      "dataset": 1,
+      "executed": 1
+    },
+    "partial_answer_test_coverage": {
+      "dataset": 0,
+      "executed": 0
+    }
+  }
+}

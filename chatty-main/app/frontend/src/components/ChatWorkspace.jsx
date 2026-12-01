@@ -64,7 +64,7 @@ export default function ChatWorkspace({
             </h1>
 
             <p className="welcome-desc">
-              Ask grounded questions across your private documents with verifiable citations.
+              Ask general questions anytime, explore an uploaded document deeply, or compare across multiple files with verified citations.
             </p>
 
             <div className="welcome-metrics-row">

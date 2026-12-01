@@ -19,6 +19,8 @@ class ScopeMode(str, Enum):
     SELECTED = "selected"
     COMPARE = "compare"
     COLLECTION = "collection"
+    GENERAL = "general"
+    AUTO = "auto"
 
     @classmethod
     def from_str(cls, value: str | None) -> ScopeMode:
@@ -31,6 +33,10 @@ class ScopeMode(str, Enum):
             return cls.SELECTED
         if normalized in ("compare", "comparison", "compare_selected"):
             return cls.COMPARE
+        if normalized in ("general", "general_knowledge", "universal", "chat"):
+            return cls.GENERAL
+        if normalized in ("auto", "automatic"):
+            return cls.AUTO
         return cls.COLLECTION
 
 
@@ -129,8 +135,16 @@ def resolve_scope(
         and d.get("indexing_status", "complete") == "complete"
     }
 
-    if mode == ScopeMode.COLLECTION:
-        # Collection mode covers all currently indexed documents for this owner
+    if mode == ScopeMode.GENERAL:
+        return DocumentScope(
+            mode=mode,
+            document_ids=(),
+            document_versions={},
+            owner_id=owner_id,
+        )
+
+    if mode in (ScopeMode.COLLECTION, ScopeMode.AUTO):
+        # Collection / Auto mode have visibility across all indexed documents for this owner
         sorted_ids = tuple(sorted(indexed_doc_map.keys()))
         versions = {did: indexed_doc_map[did] for did in sorted_ids}
         return DocumentScope(

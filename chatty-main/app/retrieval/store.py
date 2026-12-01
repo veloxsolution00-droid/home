@@ -324,7 +324,10 @@ def search_keyword(question, owner_id="local", limit=None, document_id=None, sec
     lexical_limit = max(1, int(limit or settings.lexical_candidate_limit))
     results = []
     t_lex0 = time.perf_counter()
-    fts_hits = _fts_candidates(question, question_terms, weights, frequencies, owner_id, lexical_limit)
+    fts_hits = _fts_candidates(
+        question, question_terms, weights, frequencies, owner_id, lexical_limit,
+        document_id=document_id,
+    )
     _record_search_timing("lexical_retrieval_seconds", time.perf_counter() - t_lex0)
     if document_id:
         fts_hits = [h for h in fts_hits if str(h.get("document_id") or "") == str(document_id)]
@@ -419,7 +422,7 @@ def search(question, owner_id="local", document_id=None, section_heading=None, c
     return results
 
 
-def _fts_candidates(question, question_terms, weights, frequencies, owner_id, limit):
+def _fts_candidates(question, question_terms, weights, frequencies, owner_id, limit, document_id=None):
     """Merge the bounded FTS routes into one deduplicated candidate list.
 
     Each route is capped at `limit`, so candidate generation stays bounded. A
@@ -448,7 +451,13 @@ def _fts_candidates(question, question_terms, weights, frequencies, owner_id, li
 
     merged = {}
     for query in queries:
-        for hit in db.search_indexed_chunks(query, owner_id, limit):
+        try:
+            hits = db.search_indexed_chunks(query, owner_id, limit, document_id=document_id)
+        except TypeError:
+            hits = db.search_indexed_chunks(query, owner_id, limit)
+        for hit in hits:
+            if document_id and str(hit.get("document_id") or "") != str(document_id):
+                continue
             chunk_id = hit["chunk_id"]
             previous = merged.get(chunk_id)
             if previous is None or _bm25_rank(hit) < _bm25_rank(previous):
@@ -628,3 +637,76 @@ def backfill_text_search():
             if text and metadata:
                 records.append({"id": chunk_id, "text": text, "metadata": normalize_hit_metadata(metadata, chunk_id=chunk_id)})
         db.index_chunks(records)
+
+
+def verify_field_in_document(
+    document_id: str,
+    field_name: str,
+    owner_id: str = "local",
+    aliases: list[str] | None = None,
+) -> dict:
+    """Verify whether a target field exists anywhere in a document across all pages/periods/sections.
+
+    Runs targeted keyword/dense search scoped to `document_id`, then scans every
+    indexed chunk in ChromaDB for that document before concluding completeness.
+    """
+    from app.ingestion.chunk_metadata import normalize_hit_metadata
+    if not document_id or not field_name:
+        return {"verified_complete": False, "found": False, "hits": [], "chunks_checked": 0, "total_chunks": 0}
+
+    queries = [field_name] + [a for a in (aliases or []) if a]
+    terms = _query_terms(" ".join(queries))
+    matched_by_id: dict[str, dict] = {}
+
+    for q in queries[:3]:
+        for hit in search_keyword(q, owner_id=owner_id, limit=25, document_id=document_id):
+            matched_by_id[hit["id"]] = hit
+        try:
+            for hit in search_dense(q, owner_id=owner_id, limit=15, document_id=document_id):
+                matched_by_id.setdefault(hit["id"], hit)
+        except Exception:
+            pass
+
+    chunks_checked = 0
+    total_chunks = 0
+    sections_checked: set[str] = set()
+    verified_complete = False
+    try:
+        doc_row = db.get_document(document_id)
+        expected_chunks = int((doc_row or {}).get("chunk_count") or 0)
+        c = collection()
+        got = c.get(where={"document_id": str(document_id)}, include=["documents", "metadatas"])
+        ids = got.get("ids") or []
+        docs = got.get("documents") or []
+        metas = got.get("metadatas") or []
+        total_chunks = max(len(ids), expected_chunks)
+        for cid, txt, meta in zip(ids, docs, metas):
+            chunks_checked += 1
+            m = normalize_hit_metadata(meta or {}, chunk_id=cid)
+            if m.get("section_heading"):
+                sections_checked.add(str(m["section_heading"]))
+            low = str(txt or "").lower()
+            if field_name.lower() in low or (terms and sum(1 for t in terms if t in low) >= max(1, len(terms) // 2 + len(terms) % 2)):
+                matched_by_id.setdefault(
+                    cid,
+                    {
+                        "id": cid,
+                        "text": str(txt or ""),
+                        "metadata": m,
+                        "similarity": 0.75,
+                    },
+                )
+        verified_complete = bool(chunks_checked > 0 and (expected_chunks == 0 or chunks_checked >= expected_chunks))
+    except Exception as exc:
+        logger.warning("Complete document scan failed for %s (%s): %s", document_id, field_name, exc)
+        verified_complete = False
+
+    hits_list = list(matched_by_id.values())
+    return {
+        "verified_complete": verified_complete,
+        "found": bool(hits_list),
+        "hits": hits_list,
+        "chunks_checked": chunks_checked,
+        "total_chunks": total_chunks,
+        "sections_checked": sorted(sections_checked),
+    }

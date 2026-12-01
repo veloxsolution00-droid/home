@@ -21,6 +21,283 @@ INTENT_TERMS = {
 }
 
 
+SOURCE_MODE_GENERAL = "general_knowledge"
+SOURCE_MODE_SINGLE = "single_document"
+SOURCE_MODE_MULTI = "multi_document"
+SOURCE_MODE_MIXED = "mixed_document_and_general"
+
+_DOC_FILENAME_RE = re.compile(
+    r"\b[A-Za-z0-9_.-]+\.(?:pdf|docx?|txt|md|xlsx?|xlsm|pptx?|csv|html?|xml|json|ya?ml|rtf|odt|eml)\b",
+    re.I,
+)
+_DOC_LOCATOR_RE = re.compile(
+    r"\b(?:page|chapter|section|clause|table|figure|appendix|row|column|slide|sheet)\s+[A-Za-z0-9IVX]+\b",
+    re.I,
+)
+_DOC_DEICTIC_SINGULAR_RE = re.compile(
+    r"\b(?:this|that)\s+(?:uploaded\s+)?(?:document|file|pdf|report|paper|manual|handbook|contract|agreement|spreadsheet|presentation|article|book)\b",
+    re.I,
+)
+_DOC_EXPLICIT_NOUN_RE = re.compile(
+    r"\b(?:the\s+uploaded\s+\w+|uploaded\s+(?:documents?|files?|pdfs?|reports?)|attached\s+(?:document|file|pdf)|in\s+(?:the|this|that)\s+(?:document|file|pdf|report|paper|manual|contract|text|passage|source)|based\s+on\s+the\s+(?:document|file|pdf|report|text)|according\s+to\s+the\s+(?:document|file|pdf|report|paper|manual|contract|text|source)|summarize\s+(?:the|this)\s+(?:document|file|pdf|report|paper|manual|contract)|what\s+does\s+(?:the|this)\s+(?:document|file|pdf|report|paper|manual|contract)\s+say)\b",
+    re.I,
+)
+_MULTI_DOC_CUE_RE = re.compile(
+    r"\b(?:across\s+(?:all\s+|the\s+)?documents?|all\s+(?:uploaded\s+)?(?:documents?|files?|reports?)|both\s+(?:documents?|files?|reports?|papers?)|compare\s+(?:these|the|all)\s+(?:documents?|files?|reports?)|every\s+document|between\s+the\s+(?:two\s+)?(?:documents?|files?|reports?))\b",
+    re.I,
+)
+_MIXED_GENERAL_CUE_RE = re.compile(
+    r"(?:\b(?:compar(?:e|es|ed|ing)|contrast(?:s|ed|ing)?|relat(?:e|es|ed)|differ(?:s|ed)?|how\s+does\s+(?:it|this|that)\s+compare)\b.{0,120}\b(?:modern|industry\s+standard|best\s+practices?|general\s+knowledge|state\s+of\s+the\s+art|current\s+practices?|conventional|traditional|broader|standard\s+\w*\s*practices?|today'?s)\b)"
+    r"|(?:\b(?:combin(?:e|es|ed|ing)|along\s+with|plus|supplement\s+with)\b.{0,60}\b(?:general\s+knowledge|outside\s+knowledge|background\s+knowledge|broader\s+context)\b)",
+    re.I,
+)
+_GENERAL_KNOWLEDGE_STOP = frozenset({
+    "what", "where", "when", "who", "whom", "whose", "which", "how", "why",
+    "explain", "define", "describe", "tell", "give", "compare", "contrast",
+    "difference", "between", "does", "did", "do", "is", "was", "are", "were",
+    "can", "could", "would", "should", "will", "the", "and", "for", "with",
+    "from", "that", "this", "about", "into", "your", "there", "their", "have",
+})
+
+
+def classify_source_mode(
+    question: str,
+    *,
+    scope_mode: str = "collection",
+    selected_document_ids: list[str] | tuple[str, ...] | None = None,
+    indexed_documents: list[dict] | None = None,
+    named_document_ids: list[str] | tuple[str, ...] | None = None,
+    history: list[dict] | None = None,
+    history_document_ids: list[str] | tuple[str, ...] | None = None,
+    vocabulary: list[str] | set[str] | None = None,
+    is_followup_question: bool | None = None,
+) -> dict:
+    """Route a request across general_knowledge, single_document, multi_document, or mixed_document_and_general.
+
+    Question intent (e.g. comparison, summary, factual) is kept separate from source mode.
+    Explicit user scope locks ('general', 'selected', 'single', 'compare') always take priority.
+    """
+    raw = (question or "").strip()
+    low = raw.lower()
+    scope_norm = (scope_mode or "collection").strip().lower()
+    selected_ids = [str(d) for d in (selected_document_ids or []) if d]
+    indexed_docs = list(indexed_documents or [])
+    indexed_ids = [str(d.get("document_id")) for d in indexed_docs if d.get("document_id")]
+    named_ids = [str(d) for d in (named_document_ids or []) if d and (not indexed_ids or str(d) in indexed_ids)]
+    hist_doc_ids = [str(d) for d in (history_document_ids or []) if d and (not indexed_ids or str(d) in indexed_ids)]
+
+    last_assistant_mode = None
+    if isinstance(history, list):
+        for item in reversed(history):
+            if isinstance(item, dict) and item.get("role") == "assistant" and item.get("source_mode"):
+                last_assistant_mode = str(item["source_mode"])
+                break
+
+    # 1. Explicit user scope overrides automatic routing
+    if scope_norm in ("general", "general_knowledge", "universal", "chat"):
+        return {
+            "source_mode": SOURCE_MODE_GENERAL,
+            "document_only": False,
+            "explicit_user_scope": True,
+            "requires_retrieval": False,
+            "target_document_ids": [],
+            "ambiguous": False,
+            "clarification_question": None,
+            "reason": "explicit_general_scope",
+        }
+
+    if scope_norm in ("selected", "single", "single_document", "single-document"):
+        targets = selected_ids or (named_ids[:1] if len(named_ids) == 1 else [])
+        mode = SOURCE_MODE_MULTI if len(targets) >= 2 else SOURCE_MODE_SINGLE
+        return {
+            "source_mode": mode,
+            "document_only": True,
+            "explicit_user_scope": True,
+            "requires_retrieval": True,
+            "target_document_ids": targets,
+            "ambiguous": False,
+            "clarification_question": None,
+            "reason": "explicit_selected_scope",
+        }
+
+    if scope_norm in ("compare", "comparison", "compare_selected"):
+        return {
+            "source_mode": SOURCE_MODE_MULTI,
+            "document_only": True,
+            "explicit_user_scope": True,
+            "requires_retrieval": True,
+            "target_document_ids": selected_ids,
+            "ambiguous": False,
+            "clarification_question": None,
+            "reason": "explicit_compare_scope",
+        }
+
+    has_filename = bool(_DOC_FILENAME_RE.search(raw))
+    has_locator = bool(_DOC_LOCATOR_RE.search(raw))
+    has_deictic_singular = bool(_DOC_DEICTIC_SINGULAR_RE.search(raw))
+    has_explicit_doc_noun = bool(_DOC_EXPLICIT_NOUN_RE.search(raw))
+    has_multi_cue = bool(_MULTI_DOC_CUE_RE.search(raw))
+    is_mixed_cue = bool(_MIXED_GENERAL_CUE_RE.search(raw))
+    is_followup = bool(is_followup_question) or _is_elliptical_followup(low)
+    has_doc_signal = bool(named_ids or has_filename or has_locator or has_deictic_singular or has_explicit_doc_noun or has_multi_cue)
+
+    # 2. Ambiguous singular document reference check when >= 2 indexed docs exist without explicit name/history anchor
+    ambiguous_singular = (
+        len(indexed_docs) >= 2
+        and not named_ids
+        and not has_multi_cue
+        and len(hist_doc_ids) != 1
+        and (
+            has_deictic_singular
+            or (scope_norm == "auto" and has_explicit_doc_noun and not re.search(r"\b(?:all|both|every|documents|files)\b", low))
+        )
+    )
+    if ambiguous_singular:
+        names = [str(d.get("filename") or d.get("document_id")) for d in indexed_docs[:4]]
+        options_str = ", ".join(names) + (f", and {len(indexed_docs) - 4} more" if len(indexed_docs) > 4 else "")
+        return {
+            "source_mode": SOURCE_MODE_SINGLE,
+            "document_only": scope_norm != "auto",
+            "explicit_user_scope": False,
+            "requires_retrieval": False,
+            "target_document_ids": [],
+            "ambiguous": True,
+            "clarification_question": (
+                f"Your question refers to a specific document, and you have {len(indexed_docs)} documents indexed "
+                f"({options_str}). Which document should I check?"
+            ),
+            "reason": "ambiguous_document_reference",
+        }
+
+    # Resolve implied single document from follow-up conversation context if unambiguous
+    effective_named = list(named_ids)
+    if not effective_named and is_followup and len(hist_doc_ids) == 1 and not has_multi_cue:
+        effective_named = [hist_doc_ids[0]]
+
+    # 3. Empty corpus handling
+    if not indexed_docs:
+        if has_doc_signal:
+            return {
+                "source_mode": SOURCE_MODE_SINGLE,
+                "document_only": True,
+                "explicit_user_scope": False,
+                "requires_retrieval": True,
+                "target_document_ids": [],
+                "ambiguous": False,
+                "clarification_question": None,
+                "reason": "document_requested_none_indexed",
+            }
+        if scope_norm in ("auto", "collection"):
+            return {
+                "source_mode": SOURCE_MODE_GENERAL,
+                "document_only": False,
+                "explicit_user_scope": False,
+                "requires_retrieval": False,
+                "target_document_ids": [],
+                "ambiguous": False,
+                "clarification_question": None,
+                "reason": "no_documents_general_fallback",
+            }
+
+    # 4. Mixed document + general knowledge (never allowed if explicit document_only)
+    if is_mixed_cue and (has_doc_signal or len(indexed_docs) == 1 or len(hist_doc_ids) >= 1):
+        targets = effective_named if effective_named else (indexed_ids[:1] if len(indexed_ids) == 1 else [])
+        return {
+            "source_mode": SOURCE_MODE_MIXED,
+            "document_only": False,
+            "explicit_user_scope": False,
+            "requires_retrieval": True,
+            "target_document_ids": targets,
+            "ambiguous": False,
+            "clarification_question": None,
+            "reason": "mixed_document_and_general_cue",
+        }
+
+    # 5. Multi-document vs single-document
+    if len(effective_named) >= 2 or (has_multi_cue and len(indexed_docs) >= 2):
+        targets = effective_named if len(effective_named) >= 2 else indexed_ids
+        return {
+            "source_mode": SOURCE_MODE_MULTI,
+            "document_only": scope_norm != "auto",
+            "explicit_user_scope": False,
+            "requires_retrieval": True,
+            "target_document_ids": targets,
+            "ambiguous": False,
+            "clarification_question": None,
+            "reason": "multi_document_targets",
+        }
+
+    if len(effective_named) == 1:
+        return {
+            "source_mode": SOURCE_MODE_SINGLE,
+            "document_only": scope_norm != "auto",
+            "explicit_user_scope": False,
+            "requires_retrieval": True,
+            "target_document_ids": effective_named,
+            "ambiguous": False,
+            "clarification_question": None,
+            "reason": "named_single_document",
+        }
+
+    # 6. Automatic mode: distinguish general knowledge from collection retrieval using corpus vocabulary + history
+    if scope_norm == "auto":
+        if is_followup and last_assistant_mode == SOURCE_MODE_GENERAL and not has_doc_signal:
+            return {
+                "source_mode": SOURCE_MODE_GENERAL,
+                "document_only": False,
+                "explicit_user_scope": False,
+                "requires_retrieval": False,
+                "target_document_ids": [],
+                "ambiguous": False,
+                "clarification_question": None,
+                "reason": "followup_general_history",
+            }
+        if not has_doc_signal:
+            q_terms = {
+                t for t in re.findall(r"[a-z]{4,}", low)
+                if t not in _GENERAL_KNOWLEDGE_STOP
+            }
+            vocab_set = {str(v).lower() for v in (vocabulary or ())} if vocabulary is not None else None
+            has_corpus_overlap = (
+                bool(q_terms & vocab_set)
+                if vocab_set is not None
+                else False
+            )
+            if not has_corpus_overlap and not is_followup:
+                return {
+                    "source_mode": SOURCE_MODE_GENERAL,
+                    "document_only": False,
+                    "explicit_user_scope": False,
+                    "requires_retrieval": False,
+                    "target_document_ids": [],
+                    "ambiguous": False,
+                    "clarification_question": None,
+                    "reason": "unrelated_general_knowledge_auto",
+                }
+
+    # 7. Default grounded document routing (collection or auto-matched corpus query)
+    q_intent = classify_question(raw)
+    if len(indexed_ids) == 1:
+        mode = SOURCE_MODE_SINGLE
+        targets = indexed_ids
+    elif q_intent == "comparison" or has_multi_cue:
+        mode = SOURCE_MODE_MULTI
+        targets = indexed_ids
+    else:
+        mode = SOURCE_MODE_MULTI if len(indexed_ids) >= 2 else SOURCE_MODE_SINGLE
+        targets = indexed_ids
+    return {
+        "source_mode": mode,
+        "document_only": scope_norm != "auto",
+        "explicit_user_scope": False,
+        "requires_retrieval": True,
+        "target_document_ids": targets,
+        "ambiguous": False,
+        "clarification_question": None,
+        "reason": "collection_or_corpus_matched",
+    }
+
+
 def _contains_term(text: str, term: str) -> bool:
     needle = (term or "").strip()
     if not needle:
@@ -126,15 +403,17 @@ def query_variants(question: str) -> list[str]:
         if target and target not in variants:
             variants.append(target)
 
-    # 3. Domain narrative records: 'records make up ... narrative' -> 'journals letters'
-    if "record" in low and ("narrative" in low or "dracula" in low or "make up" in low):
-        v = f"{raw.rstrip('?')} journals letters"
+    # 3. Generic form / narrative-structure synonym expansion
+    if "record" in low and ("narrative" in low or "make up" in low or "account" in low):
+        v = f"{raw.rstrip('?')} documents accounts entries"
         if v not in variants:
             variants.append(v)
 
-    # 4. Club / alliance / found -> 'association mutual improvement'
-    if ("club" in low or "alliance" in low or "society" in low) and ("found" in low or "franklin" in low or "philadelphia" in low):
-        v = f"{raw.rstrip('?')} association mutual improvement"
+    # 4. Generic organization / group synonym expansion
+    if ("club" in low or "alliance" in low or "society" in low) and any(
+        w in low for w in ("found", "form", "establish", "creat", "group", "describ")
+    ):
+        v = f"{raw.rstrip('?')} association organization group"
         if v not in variants:
             variants.append(v)
 

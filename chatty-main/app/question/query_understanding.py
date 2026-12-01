@@ -72,8 +72,9 @@ def analyze_user_query(question: str) -> dict[str, Any]:
     years = list(dict.fromkeys(_YEAR_RE.findall(original)))
     tokens = _extract_tokens(original)
 
-    from app.rag.planner import classify_question, query_variants
+    from app.rag.planner import classify_question, classify_source_mode, query_variants
     intent = classify_question(original)
+    source_route = classify_source_mode(original, scope_mode="auto")
     queries = query_variants(original)
     if not queries and original:
         queries = [original]
@@ -83,6 +84,7 @@ def analyze_user_query(question: str) -> dict[str, Any]:
         "standalone_query": original,
         "sentences": sentences,
         "intent": intent,
+        "source_mode": source_route["source_mode"],
         "filenames": filenames,
         "target_entities": [],
         "years": years,
@@ -208,6 +210,7 @@ def understand_query_with_model(
         "standalone_query": standalone,
         "sentences": [s.strip() for s in _sentences(standalone) if s.strip()] or base["sentences"],
         "intent": intent,
+        "source_mode": base.get("source_mode"),
         "filenames": filenames,
         "target_entities": entities,
         "years": years,
