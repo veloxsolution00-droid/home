@@ -131,12 +131,15 @@ def _content_terms(question: str) -> set[str]:
 def _salient_anchors(text: str) -> set[str]:
     """Proper nouns, numbers and quoted terms that anchor a question."""
     anchors: set[str] = set()
-    for match in re.findall(r"\b[A-Z][A-Za-z'\u2019\-]{2,}(?:\s+[A-Z][A-Za-z'\u2019\-]{2,})*", text or ""):
+    # Strip filenames (e.g. invoice_2.pdf) and explicit "page N" labels before collecting numeric anchors
+    scrubbed = re.sub(r"\b[A-Za-z0-9_-]+\.(?:pdf|docx?|txt|csv|xlsx?|pptx?|rtf)\b", " ", text or "", flags=re.I)
+    scrubbed_nums = re.sub(r"\bpage\s+\d+(?:\s*[-–]\s*\d+)?\b", " ", scrubbed, flags=re.I)
+    for match in re.findall(r"\b[A-Z][A-Za-z'\u2019\-]{2,}(?:\s+[A-Z][A-Za-z'\u2019\-]{2,})*", scrubbed):
         for token in match.split():
             token = _normalise_token(token)
             if token and token not in _GATE_STOP:
                 anchors.add(token)
-    for number in re.findall(r"\d[\d,\.]*", text or ""):
+    for number in re.findall(r"(?<![A-Za-z_])\d[\d,\.]*", scrubbed_nums):
         anchors.add(number.rstrip(".").replace(",", ""))
     for quoted in re.findall(r'"([^"]{3,40})"', text or ""):
         anchors.update(_terms(quoted))
@@ -183,6 +186,12 @@ _WHO_ROLE_WORDS = frozenset({
 })
 
 
+_WHO_STOP_WORDS = frozenset({
+    "the", "and", "or", "is", "was", "are", "were", "be", "been", "being",
+    "of", "in", "on", "at", "for", "to", "by", "with", "as", "an", "a",
+})
+
+
 def _missing_asked_person_subject(question: str, lowered_evidence: str, digits_only: str) -> str | None:
     """Detect out-of-corpus 'who is/was <subject>' queries regardless of casing."""
     match = _WHO_SUBJECT_RE.match(question or "")
@@ -200,7 +209,7 @@ def _missing_asked_person_subject(question: str, lowered_evidence: str, digits_o
         norm = _normalise_token(tok).strip("-")
         if not norm or len(norm) < 2:
             continue
-        if norm in _GATE_STOP or norm in _MONTHS_DAYS or norm in _WHO_ROLE_WORDS:
+        if norm in _GATE_STOP or norm in _MONTHS_DAYS or norm in _WHO_ROLE_WORDS or norm in _WHO_STOP_WORDS:
             continue
         parts = [p for p in norm.split("-") if p and p != "in"]
         if parts and all(p in _WHO_ROLE_WORDS for p in parts):
@@ -209,6 +218,12 @@ def _missing_asked_person_subject(question: str, lowered_evidence: str, digits_o
             continue
         tokens.append(norm)
     if not tokens:
+        return None
+    if len(tokens) >= 2:
+        # For a multi-word person name (e.g. "sachin tendulkar"), matching only the first name
+        # against another person ("Sachin Chaturvedi") must not satisfy the lookup.
+        if not (_present(tokens[0], lowered_evidence, digits_only) and _present(tokens[-1], lowered_evidence, digits_only)):
+            return " ".join(tokens)
         return None
     if not any(_present(tok, lowered_evidence, digits_only) for tok in tokens):
         return " ".join(tokens)
@@ -269,7 +284,12 @@ def _missing_named_entities(
     # Keep [A-Z] case-sensitive (no global re.I) so lowercase words like "what" or "who" never match.
     for m in re.finditer(rf"\b([A-Z][A-Za-z0-9&\-]+(?:\s+[A-Z][A-Za-z0-9&\-]+){{0,2}})\s+(?i:{_ENTITY_METRIC_NOUNS})\b", question or ""):
         core_tokens = _entity_tokens(m.group(1))
-        if core_tokens and not any(_present(tok, haystack, num_text) for tok in core_tokens):
+        if not core_tokens:
+            continue
+        # Skip short uppercase domain acronyms (e.g. DTA/EPS/GDP) when plural or acronym-matched
+        if all(len(t) <= 4 and (_present(t, haystack, num_text) or _contains(f"{t}s", haystack)) for t in core_tokens):
+            continue
+        if not any(_present(tok, haystack, num_text) for tok in core_tokens):
             missing.append(m.group(1).strip())
 
     for m in re.finditer(r"\b(?i:according\s+to)\s+([A-Z][A-Za-z0-9&\-]+(?:\s+[A-Z][A-Za-z0-9&\-]+){0,3})", question or ""):
@@ -361,7 +381,7 @@ def assess_evidence_sufficiency(question: str, hits: list[dict] | None) -> dict:
     # hits containing Y and no matching leave/join evidence exists, fail closed before generation.
     if not missing_orgs and re.search(r"\b(?:leave|left|resign(?:ed)?|depart(?:ed)?|join(?:ed)?)\b", q_low):
         premise_years = re.findall(r"\b(?:19|20)\d{2}\b", question or "")
-        role_match = re.search(r"\bas\s+(?:an?\s+|the\s+)?([A-Z][A-Za-z0-9-]+(?:\s+[A-Z][A-Za-z0-9-]+){1,3})\b", question or "")
+        role_match = re.search(r"\bas\s+(?:an?\s+|the\s+)?([A-Z][A-Za-z0-9-]+(?:\s+[A-Z][A-Za-z0-9-]+){0,3})\b", question or "")
         join_match = re.search(r"\bto\s+join\s+([A-Z][A-Za-z0-9&.\-]+(?:\s+[A-Z][A-Za-z0-9&.\-]+){0,2})\b", question or "")
         # Extract subject/origin entity phrases (person or former employer) before "to join"
         # so chunks from unrelated documents containing the premise year cannot mask an absence.
@@ -412,9 +432,9 @@ def assess_evidence_sufficiency(question: str, hits: list[dict] | None) -> dict:
         scoped_text = " ".join(entity_hits) if entity_hits else lowered
         absent_year = any(not _contains(yr, scoped_text) for yr in premise_years)
         absent_role = bool(role_match and not _contains(role_match.group(1).casefold(), scoped_text))
-        absent_join = bool(join_match and not _contains(f"join {join_match.group(1).casefold()}", scoped_text)
-                           and absent_role)
-        if absent_year and (absent_role or absent_join):
+        absent_join = bool(join_match and not _contains(f"join {join_match.group(1).casefold()}", scoped_text))
+        absent_action = not re.search(r"\b(?:leave|left|resign(?:ed|ing)?|depart(?:ed|ing)?)\b", scoped_text)
+        if (absent_year or absent_action) and (absent_role or absent_join):
             missing_orgs.append("unverified transition premise")
 
     strict_missing_orgs = [

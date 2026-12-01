@@ -34,6 +34,14 @@ ACRONYM_PHRASES: dict[str, tuple[str, ...]] = {
     "roi": ("return on investment",),
     "roe": ("return on equity",),
     "roa": ("return on assets",),
+    "dta": ("deferred tax asset", "deferred tax assets"),
+    "dtas": ("deferred tax asset", "deferred tax assets"),
+    "gdp": ("gross domestic product",),
+    "rbi": ("reserve bank of india",),
+    "trl": ("technology readiness level", "technical readiness level"),
+    "uhc": ("universal health coverage",),
+    "cpi": ("consumer price index",),
+    "wpi": ("wholesale price index",),
 }
 _ACRONYM_REGEXES: dict[str, tuple[re.Pattern[str], ...]] = {
     acr: tuple(re.compile(rf"\b{re.escape(phrase)}\b", re.I) for phrase in phrases)

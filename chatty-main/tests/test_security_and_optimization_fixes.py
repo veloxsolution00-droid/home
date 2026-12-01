@@ -37,6 +37,26 @@ def test_chat_request_bounds_and_host_middleware():
     assert resp.status_code == 400
 
 
+def test_lan_host_header_allowed_when_enabled_and_blocked_when_disabled(monkeypatch):
+    import app.main as main
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(main, "list_docs", lambda: [])
+    monkeypatch.setattr(main, "collection", lambda: types.SimpleNamespace(count=lambda: 0))
+    monkeypatch.setattr(main, "status", lambda: {"available": True, "generation_model_available": True, "embedding_model_available": True})
+    monkeypatch.setattr(main, "cache_stats", lambda: {"enabled": True, "entries": 0})
+
+    monkeypatch.setattr(main.settings, "allow_lan_access", True)
+    lan_client = TestClient(main.app, headers={"host": "192.168.0.114:8000"})
+    assert lan_client.get("/health").status_code == 200
+
+    evil_client = TestClient(main.app, headers={"host": "evil.attacker:8000"})
+    assert evil_client.get("/health").status_code == 400
+
+    monkeypatch.setattr(main.settings, "allow_lan_access", False)
+    assert lan_client.get("/health").status_code == 400
+
+
 def test_health_reports_active_reranker_backend(monkeypatch):
     import app.main as main
 

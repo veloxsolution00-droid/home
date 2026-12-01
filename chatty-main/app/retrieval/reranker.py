@@ -242,8 +242,12 @@ def rerank(query: str, hits: list[dict], limit: int | None = None) -> list[dict]
         # The factor is tracked separately so the optional BGE backend can be
         # blended in before the penalty is applied.
         factor = 1.0
+        toc_dots = len(re.findall(r"\.{4,}", text)) >= 2
         if _boilerplate(text) and not about_boilerplate:
             factor = 0.60
+            item["boilerplate"] = True
+        elif toc_dots and not about_boilerplate:
+            factor = 0.50
             item["boilerplate"] = True
         elif _STRUCTURE.search(text) and not about_boilerplate and coverage < 0.25:
             # Structural front matter keeps the previous, milder behaviour:
@@ -256,6 +260,18 @@ def rerank(query: str, hits: list[dict], limit: int | None = None) -> list[dict]
         loc = str(meta.get("source_location") or "")
         q_low = (query or "").lower()
         q_terms = {t for t in _tokens(query) if len(t) > 2}
+        # Boost exact structural target labels (e.g. "Table 1.1", "Chapter 8") when not a TOC line
+        if not toc_dots:
+            for lbl in re.findall(r"\b(?:table|figure|chapter|clause|section|appendix)\s+[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*\b", query or "", re.I):
+                if re.search(rf"\b{re.escape(lbl)}\b", text, re.I):
+                    factor *= 1.18
+                    item["_pin_boost"] = max(float(item.get("_pin_boost") or 0.0), 0.25)
+                    break
+            if re.search(r"\b(?:governor|deputy\s+governors?)\b", q_low) and re.search(
+                r"(?:^|\n)\s*GOVERNOR\s*[:\n\s]+[A-Z][a-z]+", text
+            ):
+                factor *= 1.15
+                item["_pin_boost"] = max(float(item.get("_pin_boost") or 0.0), 0.25)
         # Metadata-aware boost: honor explicit section headings and structured tables cleanly.
         sec_heading = str(meta.get("section_heading") or "").strip().lower()
         if sec_heading and q_terms:
@@ -285,19 +301,23 @@ def rerank(query: str, hits: list[dict], limit: int | None = None) -> list[dict]
     # ensures the 18-slot budget scores up to 18 distinct pages instead of clustering on 5-6 pages.
     pool_size = min(len(ranked), max(16, (limit * 3) if limit else 18))
 
+    table_or_multi = bool(re.search(r"\b(?:table|tabulate|compare|comparison|contrast)\b", query or "", re.I))
+    max_per_page = 2 if table_or_multi else 1
+
     def _page_dedup_order(items: list[dict]) -> list[dict]:
         primary: list[dict] = []
         overflow: list[dict] = []
-        seen_pages: set[tuple[str, str]] = set()
+        seen_pages: dict[tuple[str, str], int] = {}
         for item in items:
             m = item.get("metadata") or {}
             loc_clean = re.sub(r"\s+visual\s+ocr$", "", str(m.get("source_location") or ""), flags=re.I).strip().lower()
             if loc_clean:
                 pk = (str(m.get("document_id") or ""), loc_clean)
-                if pk in seen_pages:
+                cnt = seen_pages.get(pk, 0)
+                if cnt >= max_per_page:
                     overflow.append(item)
                     continue
-                seen_pages.add(pk)
+                seen_pages[pk] = cnt + 1
             primary.append(item)
         return primary + overflow
 

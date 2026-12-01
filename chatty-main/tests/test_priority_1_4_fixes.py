@@ -324,5 +324,66 @@ def test_sufficiency_abstains_on_absent_entities_and_cross_doc_splits():
     ) == ["Paris"]
 
 
+def test_unique_100_edge_cases_dta_filename_digits_surname_transition_ambiguity_and_toc(monkeypatch):
+    from app.rag.sufficiency import INSUFFICIENT, assess_evidence_sufficiency
+    from app.rag.ambiguity import detect_question_ambiguity
+    from app.retrieval import reranker
+
+    # 1. DTA acronym matches 'deferred tax assets (DTAs)' without false missing-entity abstention
+    dta_hits = [
+        {
+            "text": "The valuation allowance for U.S. federal and state net deferred tax assets (DTAs) was $67.9 million as of December 31, 2024.",
+            "similarity": 0.72,
+            "metadata": {"document_id": "d1", "filename": "FINAL Annual Report.pdf"},
+        }
+    ]
+    v_dta = assess_evidence_sufficiency(
+        "How do both PDF Solutions 2024 Annual Report.pdf and FINAL Annual Report.pdf report PDF Solutions' December 31, 2024 DTA valuation allowance?",
+        dta_hits,
+    )
+    assert v_dta["abstain"] is False, v_dta
+
+    # 2. Digits inside filenames (invoice_2.pdf -> '2') must not become absent numeric anchors
+    inv_hits = [
+        {
+            "text": "Payment Transaction ID: TQhuL82RjAzHn6aioxz4CNqVllPm5BnMZQg Invoice Value: 279.00 Mode of Payment: UPI",
+            "similarity": 0.61,
+            "metadata": {"document_id": "d_inv", "filename": "invoice_2.pdf"},
+        }
+    ]
+    v_inv = assess_evidence_sufficiency(
+        "What payment method and transaction ID appear on invoice_2.pdf?",
+        inv_hits,
+    )
+    assert v_inv["abstain"] is False, v_inv
+
+    # 3. Surname mismatch ('sachin tendulkar' vs 'Sachin Chaturvedi') and single-word role transition premise must abstain
+    rbi_sachin = [{"text": "Sachin Chaturvedi is a Director on the RBI Central Board.", "similarity": 0.60, "metadata": {"document_id": "d_rbi"}}]
+    assert assess_evidence_sufficiency("who is sachin tendulkar", rbi_sachin)["state"] == INSUFFICIENT
+
+    nvda_hits = [{"text": "Jen-Hsun Huang founded NVIDIA in 1993. In Fiscal 2024 NVIDIA competed with AMD.", "similarity": 0.68, "metadata": {"document_id": "d_nvda", "filename": "2026-Annual-Report-Web.pdf"}}]
+    assert assess_evidence_sufficiency(
+        "Why did Jen-Hsun Huang resign from NVIDIA in 2024 to join AMD as Chairman?",
+        nvda_hits,
+    )["state"] == INSUFFICIENT
+
+    # 4. Ambiguity catches modified plural nouns ('two annual reports')
+    amb_hits = [
+        {"text": "PDF Solutions revenue $179.5M", "similarity": 0.55, "metadata": {"document_id": "d1", "filename": "PDF Solutions 2024 Annual Report.pdf"}},
+        {"text": "FINAL revenue $219M", "similarity": 0.52, "metadata": {"document_id": "d2", "filename": "FINAL Annual Report.pdf"}},
+        {"text": "RBI revenue", "similarity": 0.45, "metadata": {"document_id": "d3", "filename": "rbi.pdf"}},
+    ]
+    amb = detect_question_ambiguity("Compare the two annual reports' revenue numbers.", amb_hits)
+    assert amb is not None and amb["ambiguity_type"] == "comparison_target"
+
+    # 5. Reranker demotes dotted TOC entries and boosts exact Table 1.1 matches
+    monkeypatch.setattr(reranker, "_apply_bge", lambda q, items: None)
+    toc_hit = {"id": "toc", "text": "Table 1.1 Real GDP ...... 4\nBox 1.1 AI growth ...... 8\nChapter 2 ...... 17", "similarity": 0.78, "metadata": {"document_id": "d_gep"}}
+    tbl_hit = {"id": "tbl", "text": "TABLE 1.1 Real GDP (Percent change)\nIndia 6.6 7.2 7.0\nWorld 2.5 2.8", "similarity": 0.70, "metadata": {"document_id": "d_gep", "content_type": "table"}}
+    ranked = reranker.rerank("In World Bank GEP June 2026 Table 1.1, what are the real GDP growth forecasts for India?", [toc_hit, tbl_hit])
+    assert ranked[0]["id"] == "tbl"
+
+
+
 
 

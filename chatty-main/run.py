@@ -46,6 +46,34 @@ def port_in_use(port, host="127.0.0.1"):
         return sock.connect_ex((host, port)) == 0
 
 
+def detect_lan_ip(target_host: str = "") -> str | None:
+    """Detect the active LAN IPv4 address for sharing with teammates."""
+    probe_host = ""
+    if target_host:
+        try:
+            from urllib.parse import urlparse
+            probe_host = urlparse(target_host).hostname or ""
+        except Exception:
+            probe_host = ""
+    candidates = [h for h in (probe_host, "192.168.0.1", "10.0.0.1", "8.8.8.8") if h and h not in {"127.0.0.1", "localhost"}]
+    for dest in candidates:
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                sock.connect((dest, 80))
+                ip = sock.getsockname()[0]
+                if ip and not ip.startswith("127."):
+                    return ip
+        except OSError:
+            continue
+    try:
+        ip = socket.gethostbyname(socket.gethostname())
+        if ip and not ip.startswith("127."):
+            return ip
+    except OSError:
+        pass
+    return None
+
+
 def wait_for_backend(proc, timeout=STARTUP_TIMEOUT):
     """Wait until FastAPI's health endpoint responds."""
 
@@ -157,10 +185,18 @@ def main():
         help="Do not open the browser automatically upon startup."
     )
 
+    parser.add_argument(
+        "--local-only",
+        action="store_true",
+        help="Bind only to 127.0.0.1 loopback and disable LAN sharing."
+    )
+
     args = parser.parse_args()
 
-    # This application is local-only. Never bind to a LAN interface.
-    ui_host = "127.0.0.1"
+    from app.core.config import settings, validate_ollama_runtime_config
+    allow_lan = bool(getattr(settings, "allow_lan_access", True)) and not args.local_only
+    bind_host = "0.0.0.0" if allow_lan else BACKEND_HOST
+    ui_host = "0.0.0.0" if allow_lan else "127.0.0.1"
 
     # Verify required project files.
     if not os.path.isfile(os.path.join(ROOT, "app/main.py")):
@@ -183,10 +219,14 @@ def main():
             )
             return 1
 
-    print("\nLocal UI access is loopback-only; inference uses remote GPU OLLAMA_HOST.")
+    print(
+        "\nStarting on all LAN interfaces (0.0.0.0) so teammates can open the shared URL; "
+        "inference uses remote GPU OLLAMA_HOST."
+        if allow_lan
+        else "\nLocal UI access is loopback-only; inference uses remote GPU OLLAMA_HOST."
+    )
 
     try:
-        from app.core.config import settings, validate_ollama_runtime_config
         from app.retrieval.ollama import preflight_check
         validated_host = validate_ollama_runtime_config(settings)
         pf = preflight_check()
@@ -202,7 +242,7 @@ def main():
         "uvicorn",
         "app.main:app",
         "--host",
-        BACKEND_HOST,
+        bind_host,
         "--port",
         str(BACKEND_PORT),
     ]
@@ -230,6 +270,8 @@ def main():
     # Environment variables.
     env = dict(os.environ)
     env["PYTHONUNBUFFERED"] = "1"
+    if args.local_only:
+        env["ALLOW_LAN_ACCESS"] = "false"
 
     # Streamlit's Python process communicates with FastAPI locally.
     ui_env = dict(env)
@@ -281,8 +323,9 @@ def main():
             frontend_dir = os.path.join(ROOT, "app", "frontend")
             vite_env = dict(os.environ)
             vite_env["PATH"] = r"C:\Program Files\nodejs;" + vite_env.get("PATH", "")
+            vite_env["VITE_HOST"] = bind_host
             print(f"\nStarting Vite dev server on port {DEV_UI_PORT} ...")
-            vite_proc = subprocess.Popen([npm_bin, "run", "dev"], cwd=frontend_dir, env=vite_env)
+            vite_proc = subprocess.Popen([npm_bin, "run", "dev", "--", "--host", bind_host], cwd=frontend_dir, env=vite_env)
             time.sleep(2)
             if vite_proc.poll() is not None:
                 print("\nERROR: Vite dev server failed to start.")
@@ -302,18 +345,29 @@ def main():
                 return 1
 
         # Display access URLs.
+        lan_ip = detect_lan_ip(validated_host or pf.get("base_url") or "") if allow_lan else None
         print("\n==========================================")
         print("  DOC AI APPLICATION STARTED")
         print("==========================================")
         if args.dev:
-            print(f"\nFrontend (Vite HMR):   http://{BACKEND_HOST}:{DEV_UI_PORT}")
-            print(f"Backend API & Web:     http://{BACKEND_HOST}:{BACKEND_PORT}")
+            print(f"\nLocal Frontend (Vite HMR):   http://{BACKEND_HOST}:{DEV_UI_PORT}")
+            print(f"Local Backend API & Web:     http://{BACKEND_HOST}:{BACKEND_PORT}")
+            if lan_ip:
+                print(f"Shareable LAN URL (Vite):    http://{lan_ip}:{DEV_UI_PORT}")
+                print(f"Shareable LAN URL (Web/API): http://{lan_ip}:{BACKEND_PORT}")
         else:
-            print(f"\nWeb Interface (React): http://{BACKEND_HOST}:{BACKEND_PORT}")
-            print(f"API & Swagger Docs:    http://{BACKEND_HOST}:{BACKEND_PORT}/docs")
+            print(f"\nLocal Web Interface (React): http://{BACKEND_HOST}:{BACKEND_PORT}")
+            if lan_ip:
+                print(f"Shareable LAN URL (Team):    http://{lan_ip}:{BACKEND_PORT}")
+            print(f"API & Swagger Docs:          http://{BACKEND_HOST}:{BACKEND_PORT}/docs")
         if args.streamlit:
-            print(f"Streamlit (fallback):  http://{BACKEND_HOST}:{UI_PORT}")
-        print("\nNetwork sharing is disabled; services listen only on loopback.")
+            print(f"Streamlit (fallback):        http://{BACKEND_HOST}:{UI_PORT}")
+            if lan_ip:
+                print(f"Shareable LAN (Streamlit):   http://{lan_ip}:{UI_PORT}")
+        if not allow_lan:
+            print("\nNetwork sharing is disabled; services listen only on loopback.")
+        else:
+            print("\nTeammates on the same Wi-Fi/LAN can open the Shareable LAN URL above.")
         print("\nPress Ctrl+C to stop.")
         print("==========================================\n")
 

@@ -158,6 +158,18 @@ def main() -> None:
                     backend_port = candidate_port
                     break
 
+        allow_lan = bool(getattr(settings, "allow_lan_access", True))
+        bind_host = "0.0.0.0" if allow_lan else BACKEND_HOST
+        if allow_lan:
+            try:
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                    sock.connect(("192.168.0.1", 80))
+                    lan_ip = sock.getsockname()[0]
+                    if lan_ip and not lan_ip.startswith("127."):
+                        print(f"[RND2] Teammate LAN share URL: http://{lan_ip}:{backend_port}")
+            except OSError:
+                pass
+
         # Open UI shortly after Uvicorn binds
         import threading
         def _open_browser():
@@ -169,7 +181,7 @@ def main() -> None:
                 time.sleep(0.4)
 
         threading.Thread(target=_open_browser, daemon=True).start()
-        uvicorn.run(fastapi_app, host=BACKEND_HOST, port=backend_port, log_level="info")
+        uvicorn.run(fastapi_app, host=bind_host, port=backend_port, log_level="info")
     finally:
         _cleanup()
 

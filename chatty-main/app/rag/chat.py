@@ -1690,7 +1690,7 @@ def _retrieval_cache_config(scope_mode: str = "collection", response_mode: str =
         "model_context_tokens": settings.model_context_tokens,
         "context_safety_tokens": settings.context_safety_tokens,
         "context_chars_per_token": settings.context_chars_per_token,
-        "pipeline_version": "hybrid-rerank-evidence-v13-ungrounded-entity",
+        "pipeline_version": "hybrid-rerank-evidence-v15-governor-boost",
     }
     mode_norm = str(response_mode or "normal").lower().replace(" ", "_")
     if mode_norm != "normal":
@@ -2133,6 +2133,51 @@ def _answer_one(question, indexed, owner_id, doc_types=None, response_mode="norm
                                 by_id[key] = hit
                 except TypeError:
                     break
+            # Rescue explicit page citations (e.g. "on page 126 of the RBI Annual Report")
+            # and executive roster/governor pages when a named document is targeted.
+            explicit_pages = [int(p) for p in re.findall(r"\bpage\s+(\d{1,4})\b", normalized, re.I)]
+            if named_docs and explicit_pages:
+                try:
+                    from app.retrieval.store import collection as _chroma_collection
+                    col = _chroma_collection()
+                    for did in named_docs:
+                        for pg_num in explicit_pages[:2]:
+                            res_pg = col.get(
+                                where={"$and": [{"document_id": str(did)}, {"page_number": int(pg_num)}]},
+                                include=["documents", "metadatas"],
+                            )
+                            for cid, txt_pg, meta_pg in zip(
+                                res_pg.get("ids") or [],
+                                res_pg.get("documents") or [],
+                                res_pg.get("metadatas") or [],
+                            ):
+                                if not txt_pg or not str(txt_pg).strip():
+                                    continue
+                                hit_pg = {
+                                    "id": cid,
+                                    "text": str(txt_pg),
+                                    "metadata": meta_pg or {},
+                                    "similarity": 0.68,
+                                    "semantic_similarity": 0.68,
+                                    "lexical_similarity": 0.55,
+                                    "_pin_boost": 0.25,
+                                }
+                                if cid not in by_id or hit_pg["similarity"] > by_id[cid].get("similarity", 0):
+                                    by_id[cid] = hit_pg
+                except Exception:
+                    pass
+            if named_docs and re.search(r"\b(?:governor|deputy\s+governors?|ceo|cfo|chief\s+executive|board\s+of\s+directors)\b", normalized, re.I):
+                for did in named_docs:
+                    for fm_hit in _fetch_front_matter_candidates(did, max_block=8):
+                        txt_fm = fm_hit.get("text") or ""
+                        if re.search(r"\b(?:governor|deputy\s+governors?|chief\s+executive|ceo|cfo)\b", txt_fm, re.I) and not re.search(r"\.{4,}", txt_fm):
+                            fm_hit["similarity"] = max(float(fm_hit.get("similarity") or 0), 0.66)
+                            fm_hit["lexical_similarity"] = max(float(fm_hit.get("lexical_similarity") or 0), 0.50)
+                            fm_hit["_pin_boost"] = 0.25
+                            k = fm_hit.get("id", ((fm_hit.get("metadata") or {}).get("document_id"), txt_fm))
+                            if k not in by_id or fm_hit["similarity"] > by_id[k].get("similarity", 0):
+                                by_id[k] = fm_hit
+            candidates = list(by_id.values())
             if named_docs and re.search(
                 r"\b(?:opening\s+sentence|first\s+sentence|translator|translation|published|publication|copyright|title\s+page|preface|synopsis|original\s+surname)\b",
                 normalized, re.I

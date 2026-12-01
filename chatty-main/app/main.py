@@ -5,11 +5,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from fastapi import FastAPI, UploadFile, File, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel, Field
-from app.core.config import settings
+from app.core.config import settings, is_allowed_request_host
 from app.storage import database as db
 from app.retrieval.ollama import status, OllamaUnavailableError
 from app.retrieval.store import collection, backfill_owner_metadata, backfill_text_search
@@ -122,13 +121,7 @@ async def lifespan(_app):
 app = FastAPI(title="Offline Document Intelligence Chatbot", version="0.5.0-local",
               lifespan=lifespan)
 
-# Restrict Host headers against local DNS-rebinding attacks alongside loopback CORS.
-app.add_middleware(
-    TrustedHostMiddleware,
-    allowed_hosts=["127.0.0.1", "localhost", "[::1]", "::1", "testserver"],
-)
-
-# Allow local loopback origins for React Vite frontend (port 5173), Streamlit (8501), and local clients.
+# Allow local loopback origins and same-LAN origins (when ALLOW_LAN_ACCESS=true) for React/Vite/Swagger clients.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -139,10 +132,23 @@ app.add_middleware(
         "http://127.0.0.1:8501",
         "http://localhost:8501",
     ],
+    allow_origin_regex=(
+        r"^http://(localhost|127\.0\.0\.1|\[::1\]|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|"
+        r"192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|"
+        r"169\.254\.\d{1,3}\.\d{1,3}|[a-zA-Z0-9-]+(?:\.local)?)(:\d+)?$"
+    ) if getattr(settings, "allow_lan_access", True) else None,
     allow_credentials=True,
     allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "Accept", "Authorization"],
 )
+
+@app.middleware("http")
+async def local_and_lan_host_middleware(request: Request, call_next):
+    # Restrict Host headers to loopback + private LAN hosts (reject DNS-rebinding / public hosts).
+    host_header = request.headers.get("host", "")
+    if not is_allowed_request_host(host_header, allow_lan=bool(getattr(settings, "allow_lan_access", True))):
+        return PlainTextResponse("Invalid host header", status_code=400)
+    return await call_next(request)
 
 @app.middleware("http")
 async def api_prefix_middleware(request: Request, call_next):

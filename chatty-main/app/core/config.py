@@ -129,6 +129,42 @@ def validate_remote_ollama_url(url: str) -> bool:
         return False
 
 
+def _extract_host_only(raw_host: str) -> str:
+    clean = str(raw_host or "").strip().lower()
+    if not clean or any(ch.isspace() for ch in clean) or "/" in clean or "@" in clean:
+        return ""
+    if clean.startswith("["):
+        end = clean.find("]")
+        if end == -1:
+            return ""
+        rest = clean[end + 1 :]
+        if rest and (not rest.startswith(":") or not rest[1:].isdigit()):
+            return ""
+        return clean[1:end]
+    if clean.count(":") == 1:
+        host_part, port_part = clean.split(":", 1)
+        if not port_part.isdigit():
+            return ""
+        return host_part
+    return clean
+
+
+def is_allowed_request_host(raw_host: str, *, allow_lan: bool = True) -> bool:
+    """Allow loopback hosts and (when enabled) private LAN IPs/hostnames while rejecting public hosts."""
+    host = _extract_host_only(raw_host)
+    if not host:
+        return False
+    if host in {"localhost", "127.0.0.1", "::1", "testserver"} or host.endswith(".localhost"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_loopback:
+            return True
+        return bool(allow_lan and ip.is_private and not ip.is_unspecified)
+    except ValueError:
+        return bool(allow_lan and is_private_lan_host(host))
+
+
 def validate_ollama_url(url: str, *, allow_loopback: bool = False) -> bool:
     """Validate configured Ollama URL: strictly LAN GPU by default, loopback only when explicitly opted out."""
     if validate_remote_ollama_url(url):
@@ -231,6 +267,7 @@ class Settings(BaseSettings):
 
     llm_backend: str = "ollama"  # "ollama" (remote GPU) or "llama_cpp"
     require_remote_ollama: bool = True
+    allow_lan_access: bool = True
     embedding_backend: str = "onnx"  # "onnx" (local 384d) or "ollama" (remote GPU)
     embedding_model_path: str = "./models/embeddings/bge-small-en-v1.5-int8"
     reranker_backend: str = "onnx"  # "onnx" or "sentence_transformers"

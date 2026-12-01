@@ -18,6 +18,7 @@ AMBIGUOUS = "ambiguous"
 _AMBIGUOUS_COMPARE_RE = re.compile(
     r"^\s*(?:please\s+)?(?:compare|contrast|what(?:'s| is) the difference between)\s+"
     r"(?:the\s+)?(?:two|both|these|those)\s+"
+    r"(?:(?:annual|financial|quarterly|technical|uploaded|latest|recent|fiscal)\s+)?"
     r"(models?|versions?|options?|plans?|reports?|documents?|files?|sections?|approaches?|products?|systems?|configs?|configurations?)"
     r"(?:\b.*)?$",
     re.I,
