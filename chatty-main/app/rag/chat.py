@@ -218,7 +218,7 @@ def _refusal_only_sentence(sentence: str) -> bool:
     # Check for active or passive negative-evidence cues
     if re.search(
         r"\b(?:(?:does|do|did)\s+not|(?:doesn't|don't|didn't))\s+(?:contain|mention|discuss|provide|state|include|say|specify|disclose|list|report|show|identify|supply|detail)\b"
-        r".{0,120}\b(?:any|no|none|nothing|information|details|reference|evidence|data|mention|record|figure|figures|amount|breakdown|specification|specifications|address|clauses?|revenues?|guidance|uptake|projections?|forecasts?|numbers?|metrics?|rates?|results?)\b"
+        r".{0,120}\b(?:any|no|none|nothing|information|details|reference|evidence|data|mention|record|figure|figures|amount|breakdown|specification|specifications|address|clauses?|revenues?|guidance|uptake|projections?|forecasts?|numbers?|metrics?|rates?|results?|salary|compensation|wage|wages|pay|price|pricing|capital|population|gdp|email|phone|telephone|directly)\b"
         r"|\b(?:the\s+)?(?:uploaded\s+|provided\s+|given\s+)?(?:[A-Z][A-Za-z0-9\s.&'-]{0,55}\s+)?(?:handbook|report|document|manual|text|evidence|agreement|paper|study|novel|book|file|files|statements?)\s+"
         r"(?:does|do)\s+not\s+(?:list|report|show)\b"
         r"|\bthere\s+(?:is|are)\s+no\s+(?:[a-z]+\s+){0,2}(?:mention|information|reference|record|evidence|data|values?|figures?|indication|bonus|payment|breakdown|details?)\b"
@@ -226,10 +226,7 @@ def _refusal_only_sentence(sentence: str) -> bool:
         r"|\b(?:(?:is|are|was|were|isn't|aren't|wasn't|weren't)\s+(?:not\s+(?:(?:directly|explicitly|specifically|expressly|clearly)\s+)?(?:provided|available|found|mentioned|specified|contained|supported|given|disclosed|stated|recorded|listed|included|filled\s+in|present)|missing|absent|unavailable|omitted))"
         r"(?:.{0,65}\b(?:in|from|within|by|according\s+to|based\s+(?:on|upon))\s+(?:the\s+)?(?:given\s+|provided\s+|supplied\s+|uploaded\s+)?(?:evidence|document|documents|text|uploaded\s+documents|provided\s+text|provided\s+evidence|source|sources|handbook|report|agreement|file|information|data|records?)\b|\s*[.,;!\[]|\s*$)"
         r"|\b(?:cannot|can't|could\s+not)\s+be\s+(?:answered|determined|established|verified|confirmed|found|derived)\b.{0,60}\b(?:evidence|document|documents|information|provided|supplied|given|data)\b"
-        r"|\b(?:in|from|within)\s+(?:the\s+)?(?:given\s+|provided\s+|supplied\s+)?(?:evidence|document|documents|text|provided\s+text)\b.{0,30}\b(?:is|are|was|were)\s+not\s+(?:(?:directly|explicitly|specifically)\s+)?(?:provided|available|found|mentioned|specified|disclosed|filled\s+in)\b"
-        r"|^\s*(?:the\s+)?(?:given\s+|provided\s+|supplied\s+|uploaded\s+)?(?:evidence|document|documents|text|passages?|sources?|handbook|report|agreement|file|files|statements?)\s+"
-        r"(?:does|do|did)\s+not\s+(?:contain|mention|discuss|provide|state|include|say|specify|disclose|list|report|show|identify|supply|detail)\b"
-        r"(?!.{0,120}\b(?:but|although|however|whereas)\b)",
+        r"|\b(?:in|from|within)\s+(?:the\s+)?(?:given\s+|provided\s+|supplied\s+)?(?:evidence|document|documents|text|provided\s+text)\b.{0,30}\b(?:is|are|was|were)\s+not\s+(?:(?:directly|explicitly|specifically)\s+)?(?:provided|available|found|mentioned|specified|disclosed|filled\s+in)\b",
         cleaned
     ):
         return True
@@ -374,6 +371,48 @@ _ANCHOR_GENERIC = {
     "steps", "summarise", "summarize", "summarizing", "summary", "takeaway",
     "takeaways", "this", "type", "types", "use", "used", "uses", "whole",
 }
+
+
+_SAFE_ANSWER_CAPS = frozenset({
+    "table", "figure", "section", "page", "pages", "note", "notes", "item",
+    "chapter", "part", "exhibit", "fiscal", "annual", "report", "total", "net",
+    "gross", "operating", "balance", "sheet", "income", "statement", "statements",
+    "cash", "flow", "company", "document", "documents", "information", "evidence",
+    "source", "sources", "year", "years", "quarter", "quarters", "january",
+    "february", "march", "april", "may", "june", "july", "august", "september",
+    "october", "november", "december", "monday", "tuesday", "wednesday",
+    "thursday", "friday", "saturday", "sunday", "chief", "executive", "officer",
+    "financial", "president", "vice", "director", "governor", "bank", "reserve",
+    "united", "states", "however", "therefore", "additionally", "furthermore",
+    "meanwhile", "according", "based", "provided", "given", "closest",
+    "following", "non", "gaap", "fy", "usd", "inr", "eur", "q1", "q2", "q3", "q4",
+    "expansion", "analysis", "overview", "summary", "framework", "schema",
+    "version", "enhancement", "enhancements", "introduction", "conclusion",
+    "background", "context", "methodology", "details", "findings", "results",
+})
+
+
+def _ungrounded_answer_entities(question: str, answer_text: str, evidence: str, hits: list[dict]) -> list[str]:
+    """Detect capitalized proper-noun entities asserted in the primary answer sentence absent from evidence/question."""
+    cleaned = re.sub(r"\[[^\]\n]*\]", " ", answer_text or "").strip()
+    if not cleaned:
+        return []
+    first_sent = re.split(r"(?<=[.!?])\s+", cleaned)[0]
+    filenames = " ".join(str((h.get("metadata") or {}).get("filename") or "") for h in (hits or []))
+    haystack = f"{evidence or ''} {filenames}".casefold()
+    q_low = (question or "").casefold()
+    from app.retrieval.evidence_selector import matching_acronym_tokens
+    acronym_tokens = matching_acronym_tokens(f"{q_low} {haystack}")
+
+    ungrounded = []
+    for cap in re.findall(r"(?<!^)(?<!\. )(?<!\? )(?<!: )\b([A-Z][A-Za-z]{2,})\b", first_sent):
+        low = cap.casefold()
+        if low in _SAFE_ANSWER_CAPS or low in q_low or low in acronym_tokens:
+            continue
+        if re.search(rf"(?<![a-z0-9]){re.escape(low)}(?![a-z0-9])", haystack):
+            continue
+        ungrounded.append(cap)
+    return ungrounded
 
 
 def _has_unmatched_question_anchor(question: str, evidence: str) -> bool:
@@ -1651,7 +1690,7 @@ def _retrieval_cache_config(scope_mode: str = "collection", response_mode: str =
         "model_context_tokens": settings.model_context_tokens,
         "context_safety_tokens": settings.context_safety_tokens,
         "context_chars_per_token": settings.context_chars_per_token,
-        "pipeline_version": "hybrid-rerank-evidence-v12-entity-cooccur-abstain",
+        "pipeline_version": "hybrid-rerank-evidence-v13-ungrounded-entity",
     }
     mode_norm = str(response_mode or "normal").lower().replace(" ", "_")
     if mode_norm != "normal":
@@ -3032,6 +3071,19 @@ def _answer_one(question, indexed, owner_id, doc_types=None, response_mode="norm
                         "citation_validation": citation_validation,
                         "verification": verification, "question_type": task_type,
                         "potential_conflicts": potential_conflicts}
+
+    if task_type not in ("calculation",) and not (str(retrieval.get("selected_draft") or "").startswith("extractive_")):
+        ungrounded_entities = _ungrounded_answer_entities(normalized, result or "", evidence, hits)
+        if ungrounded_entities:
+            retrieval["failure_stage"] = "ungrounded_answer_entity"
+            retrieval["ungrounded_answer_entities"] = ungrounded_entities
+            logger.warning("Withholding answer introducing ungrounded entities absent from evidence: %s", ungrounded_entities)
+            return _finalize_answerability_payload({
+                "question": question, "status": "insufficient_evidence", "answer": ABSTENTION,
+                "sources": source_records, "abstained": True, "retrieval": retrieval,
+                "citation_validation": citation_validation, "verification": verification,
+                "question_type": task_type, "potential_conflicts": potential_conflicts,
+            }, sufficiency=sufficiency)
 
     claims = extract_structured_claims(question, evidence, result, sources=source_records, numeric_validation=numeric_validation)
     final_result = {"question": question, "status": "success", "answer": result,

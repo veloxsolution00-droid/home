@@ -314,5 +314,15 @@ def test_sufficiency_abstains_on_absent_entities_and_cross_doc_splits():
     assert chat._classify_draft(sample) == "refusal"
     assert chat._is_abstention(sample) is True
 
+    # Post-generation ungrounded answer entity guard blocks parametric hallucinations like Paris
+    hits = [{"text": "PDF Solutions discusses human capital and offices in France.", "metadata": {"document_id": "d1", "filename": "report.pdf"}}]
+    assert chat._ungrounded_answer_entities(
+        "What is the capital of France?",
+        "The capital of France is Paris [1].",
+        hits[0]["text"],
+        hits,
+    ) == ["Paris"]
+
+
 
 
