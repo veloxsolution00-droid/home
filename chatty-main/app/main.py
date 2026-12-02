@@ -40,7 +40,7 @@ class ChatRequest(BaseModel):
     question: str = Field(min_length=1, max_length=5000)
     history: list[ChatMessage] = Field(default_factory=list, max_length=8)
     session_id: str | None = None
-    scope_mode: Literal["collection", "selected", "compare", "general", "auto"] = "collection"
+    scope_mode: Literal["collection", "selected", "compare", "general", "auto"] = "auto"
     document_ids: list[str] = Field(default_factory=list)
     response_mode: str = "normal"
     max_tokens: int | None = Field(default=None, ge=1, le=4096)

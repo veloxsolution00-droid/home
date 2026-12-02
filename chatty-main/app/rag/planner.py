@@ -59,6 +59,44 @@ _GENERAL_KNOWLEDGE_STOP = frozenset({
     "from", "that", "this", "about", "into", "your", "there", "their", "have",
 })
 
+# High-frequency everyday English words that often occur incidentally inside uploaded
+# documents and must not trigger document retrieval alone in automatic mode.
+_COMMON_GENERAL_WORDS = frozenset({
+    "area", "areas", "background", "base", "basic", "basis", "benefit", "benefits",
+    "broad", "capital", "case", "cases", "cause", "causes", "change", "changes",
+    "city", "cities", "clear", "common", "company", "concept", "condition", "conditions",
+    "context", "control", "cost", "costs", "country", "countries", "current",
+    "data", "detail", "details", "development", "different", "earth", "economic",
+    "economics", "effect", "effects", "energy", "example", "examples", "explain",
+    "factor", "factors", "feature", "features", "flow", "form", "forms", "future",
+    "general", "global", "group", "groups", "growth", "health", "heat", "high",
+    "history", "human", "impact", "important", "include", "includes", "including",
+    "increase", "industry", "inflation", "information", "issue", "issues", "large",
+    "level", "levels", "life", "light", "line", "lines", "list", "local", "long",
+    "main", "major", "make", "makes", "making", "market", "markets", "means",
+    "method", "methods", "modern", "month", "months", "name", "natural", "nature",
+    "need", "number", "numbers", "object", "open", "order", "part", "parts",
+    "people", "period", "physics", "place", "plan", "plans", "point", "points",
+    "policy", "power", "powers", "practice", "practices", "price", "prices",
+    "principle", "principles", "problem", "problems", "process", "processes",
+    "product", "products", "provide", "purpose", "question", "rate", "rates",
+    "real", "reason", "reasons", "related", "relationship", "result", "results",
+    "risk", "risks", "role", "science", "service", "services", "short", "show",
+    "shows", "simple", "size", "small", "social", "solar", "source", "sources",
+    "standard", "state", "states", "step", "steps", "structure", "study",
+    "support", "system", "systems", "term", "terms", "theory", "thing", "things",
+    "time", "times", "total", "type", "types", "understand", "used", "using",
+    "value", "values", "water", "ways", "work", "works", "world", "year", "years",
+})
+
+_AMBIGUOUS_COMPARE_GENERAL_RE = re.compile(
+    r"^\s*(?:please\s+)?(?:compare|contrast|what(?:'s| is) the difference between)\s+"
+    r"(?:the\s+)?(?:two|both|these|those)\s+"
+    r"(?:(?:annual|financial|quarterly|technical|uploaded|latest|recent|fiscal)\s+)?"
+    r"(?:models?|versions?|options?|plans?|reports?|documents?|files?|sections?|approaches?|products?|systems?|configs?|configurations?)\b",
+    re.I,
+)
+
 
 def classify_source_mode(
     question: str,
@@ -70,6 +108,7 @@ def classify_source_mode(
     history: list[dict] | None = None,
     history_document_ids: list[str] | tuple[str, ...] | None = None,
     vocabulary: list[str] | set[str] | None = None,
+    lexical_stats: tuple[int, dict[str, int]] | None = None,
     is_followup_question: bool | None = None,
 ) -> dict:
     """Route a request across general_knowledge, single_document, multi_document, or mixed_document_and_general.
@@ -139,7 +178,8 @@ def classify_source_mode(
     has_multi_cue = bool(_MULTI_DOC_CUE_RE.search(raw))
     is_mixed_cue = bool(_MIXED_GENERAL_CUE_RE.search(raw))
     is_followup = bool(is_followup_question) or _is_elliptical_followup(low)
-    has_doc_signal = bool(named_ids or has_filename or has_locator or has_deictic_singular or has_explicit_doc_noun or has_multi_cue)
+    has_ambig_compare = bool(len(indexed_docs) >= 2 and _AMBIGUOUS_COMPARE_GENERAL_RE.match(raw))
+    has_doc_signal = bool(named_ids or has_filename or has_locator or has_deictic_singular or has_explicit_doc_noun or has_multi_cue or has_ambig_compare)
 
     # 2. Ambiguous singular document reference check when >= 2 indexed docs exist without explicit name/history anchor
     ambiguous_singular = (
@@ -239,7 +279,7 @@ def classify_source_mode(
             "reason": "named_single_document",
         }
 
-    # 6. Automatic mode: distinguish general knowledge from collection retrieval using corpus vocabulary + history
+    # 6. Automatic mode: distinguish general knowledge from collection retrieval using distinctive corpus terms + history
     if scope_norm == "auto":
         if is_followup and last_assistant_mode == SOURCE_MODE_GENERAL and not has_doc_signal:
             return {
@@ -257,13 +297,44 @@ def classify_source_mode(
                 t for t in re.findall(r"[a-z]{4,}", low)
                 if t not in _GENERAL_KNOWLEDGE_STOP
             }
+            distinctive_q = {t for t in q_terms if t not in _COMMON_GENERAL_WORDS}
+
+            # Match against distinctive document title/alias tokens first
+            title_tokens: set[str] = set()
+            for d in indexed_docs:
+                fn = str(d.get("filename") or "").lower()
+                stem = fn.rsplit(".", 1)[0]
+                for tok in re.findall(r"[a-z]{4,}", stem.replace("-", " ").replace("_", " ")):
+                    if tok not in _GENERAL_KNOWLEDGE_STOP and tok not in _COMMON_GENERAL_WORDS:
+                        title_tokens.add(tok)
+                for al in ((d.get("source_metadata") or {}).get("document_aliases") or {}).get("aliases") or []:
+                    for tok in re.findall(r"[a-z]{4,}", str(al).lower()):
+                        if tok not in _GENERAL_KNOWLEDGE_STOP and tok not in _COMMON_GENERAL_WORDS:
+                            title_tokens.add(tok)
+
+            has_title_hit = bool(distinctive_q & title_tokens)
             vocab_set = {str(v).lower() for v in (vocabulary or ())} if vocabulary is not None else None
-            has_corpus_overlap = (
-                bool(q_terms & vocab_set)
-                if vocab_set is not None
-                else False
+            distinctive_hits: set[str] = set()
+            if vocab_set is not None and distinctive_q:
+                raw_hits = distinctive_q & vocab_set
+                if lexical_stats and lexical_stats[0] >= 8 and lexical_stats[1]:
+                    total_chunks, df_map = lexical_stats
+                    distinctive_hits = {
+                        t for t in raw_hits
+                        if 0 < df_map.get(t, 0) <= max(2, int(total_chunks * 0.35))
+                    }
+                else:
+                    distinctive_hits = raw_hits
+
+            has_distinctive_overlap = bool(
+                has_title_hit
+                or (
+                    len(distinctive_hits) >= 2
+                    and len(distinctive_hits) >= max(2, int(len(distinctive_q) * 0.75 + 0.5))
+                )
+                or (len(distinctive_q) == 1 and len(distinctive_hits) == 1)
             )
-            if not has_corpus_overlap and not is_followup:
+            if not has_distinctive_overlap and not is_followup:
                 return {
                     "source_mode": SOURCE_MODE_GENERAL,
                     "document_only": False,
@@ -272,7 +343,7 @@ def classify_source_mode(
                     "target_document_ids": [],
                     "ambiguous": False,
                     "clarification_question": None,
-                    "reason": "unrelated_general_knowledge_auto",
+                    "reason": "no_distinctive_corpus_overlap",
                 }
 
     # 7. Default grounded document routing (collection or auto-matched corpus query)

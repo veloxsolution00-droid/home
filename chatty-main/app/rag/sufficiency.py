@@ -85,6 +85,9 @@ _GATE_STOP = frozenset({
     "difference", "differences", "differ", "differs", "identify", "identifies",
     "list", "listed", "listing", "name", "named", "show", "shows", "shown",
     "find", "finds", "found",
+    "focus", "focused", "focuses", "main", "mainly", "primary", "primarily",
+    "central", "overall", "topic", "topics", "theme", "themes", "purpose",
+    "purposes", "overview", "highlights", "highlight", "takeaway", "takeaways",
 })
 
 _SPLIT_TERMS = re.compile(r"[A-Za-z][A-Za-z0-9'\-]*")
@@ -124,8 +127,15 @@ def _normalise_token(token: str) -> str:
 
 
 def _content_terms(question: str) -> set[str]:
-    """The question's subject terms: content words, stemming-normalised."""
-    return {_stem(term) for term in _terms(question or "") if term not in _GATE_STOP}
+    """The question's subject terms: content words, stemming-normalised (excluding filenames/page locators)."""
+    scrubbed = re.sub(
+        r"\b[A-Za-z0-9_.-]+\.(?:pdf|docx?|txt|csv|xlsx?|pptx?|md|html?|rtf)\b",
+        " ",
+        question or "",
+        flags=re.I,
+    )
+    scrubbed = re.sub(r"\bpage\s+\d+(?:\s*[-–]\s*\d+)?\b", " ", scrubbed, flags=re.I)
+    return {_stem(term) for term in _terms(scrubbed) if term not in _GATE_STOP}
 
 
 def _salient_anchors(text: str) -> set[str]:

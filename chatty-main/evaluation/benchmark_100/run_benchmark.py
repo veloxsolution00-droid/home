@@ -311,6 +311,7 @@ def run_benchmark(tag: str = "baseline", limit: int | None = None, offset: int =
                     qtext,
                     owner_id="local",
                     history=item.get("history"),
+                    scope_mode="collection",
                 )
             except Exception as exc:
                 err = f"{type(exc).__name__}: {exc}"
@@ -647,9 +648,9 @@ def run_benchmark(tag: str = "baseline", limit: int | None = None, offset: int =
     consistency_checks = []
     for it in repeat_items:
         clear_benchmark_cache()
-        r1 = chat_mod.answer(it["question"], owner_id="local", history=it.get("history"))
+        r1 = chat_mod.answer(it["question"], owner_id="local", history=it.get("history"), scope_mode="collection")
         clear_benchmark_cache()
-        r2 = chat_mod.answer(it["question"], owner_id="local", history=it.get("history"))
+        r2 = chat_mod.answer(it["question"], owner_id="local", history=it.get("history"), scope_mode="collection")
         a1 = _norm_text(r1.get("answer", ""))
         a2 = _norm_text(r2.get("answer", ""))
         same_abstain = bool(r1.get("abstained")) == bool(r2.get("abstained"))

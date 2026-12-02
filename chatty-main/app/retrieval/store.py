@@ -314,6 +314,60 @@ def search_dense(question, owner_id="local", limit=None, document_id=None, secti
     return results[:wanted] if limit else results
 
 
+def semantic_relevance_probe(
+    question: str,
+    owner_id: str = "local",
+    allowed_doc_ids=None,
+    threshold: float = 0.60,
+    limit: int = 4,
+) -> dict:
+    """Run a lightweight Chroma + BGE similarity probe for auto source-mode routing."""
+    try:
+        c = collection()
+        collection_count = c.count()
+    except Exception:
+        return {"checked": False, "matched": False, "max_similarity": 0.0, "matched_document_ids": []}
+    if not collection_count:
+        return {"checked": False, "matched": False, "max_similarity": 0.0, "matched_document_ids": []}
+    try:
+        q_vector = embed_query(question)
+        _validate_vector_dimensions_for_store([q_vector], chroma_collection=c, is_query=True)
+        n_res = min(max(4, int(limit) * 2), collection_count)
+        response = c.query(
+            query_embeddings=[q_vector],
+            n_results=n_res,
+            where={"owner_id": owner_id},
+            include=["metadatas", "distances"],
+        )
+    except Exception:
+        return {"checked": False, "matched": False, "max_similarity": 0.0, "matched_document_ids": []}
+
+    allowed = {str(d) for d in (allowed_doc_ids or [])} if allowed_doc_ids else None
+    metas = (response.get("metadatas") or [[]])[0] or []
+    distances = (response.get("distances") or [[]])[0] or []
+    max_sim = 0.0
+    matched_docs: list[str] = []
+    seen_docs: set[str] = set()
+    for meta, dist in zip(metas, distances):
+        if dist is None:
+            continue
+        did = str((meta or {}).get("document_id") or "")
+        if allowed is not None and did not in allowed:
+            continue
+        sim = 1.0 - float(dist)
+        if sim > max_sim:
+            max_sim = sim
+        if sim >= float(threshold) and did and did not in seen_docs:
+            seen_docs.add(did)
+            matched_docs.append(did)
+    return {
+        "checked": True,
+        "matched": bool(matched_docs),
+        "max_similarity": round(max_sim, 4),
+        "matched_document_ids": matched_docs,
+    }
+
+
 def search_keyword(question, owner_id="local", limit=None, document_id=None, section_heading=None, content_type=None):
     """Run the SQLite FTS5 route independently; it does not require Chroma/Ollama."""
     from app.ingestion.chunk_metadata import normalize_hit_metadata

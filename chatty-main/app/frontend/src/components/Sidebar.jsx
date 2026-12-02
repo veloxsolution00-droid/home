@@ -33,6 +33,7 @@ export default function Sidebar({
 }) {
   const [showSystem, setShowSystem] = useState(false)
   const statusOk = health?.status === 'ok'
+  const gatewayConnected = Boolean(health) && !healthError
   const ollama = health?.ollama || {}
   const localModelsReady = !!(
     ollama.available &&
@@ -202,9 +203,15 @@ export default function Sidebar({
             onClick={() => setShowSystem(v => !v)}
             type="button"
           >
-            <span className={`status-indicator-dot ${statusOk ? 'dot-online' : 'dot-offline'}`} />
+            <span
+              className={`status-indicator-dot ${
+                statusOk ? 'dot-online' : gatewayConnected ? 'dot-warn' : 'dot-offline'
+              }`}
+            />
             <span className="status-title">System Status</span>
-            <span className="status-label">{statusOk ? 'Online' : 'Offline'}</span>
+            <span className="status-label">
+              {statusOk ? 'Online' : gatewayConnected ? 'Degraded' : 'Offline'}
+            </span>
             <ChevronDown size={14} className={`chevron-icon ${showSystem ? 'rotate-180' : ''}`} />
           </button>
 
@@ -219,8 +226,8 @@ export default function Sidebar({
               >
                 <div className="sys-row">
                   <span>FastAPI Gateway</span>
-                  <b className={statusOk ? 'text-good' : 'text-bad'}>
-                    {statusOk ? 'Connected' : 'Unavailable'}
+                  <b className={gatewayConnected ? 'text-good' : 'text-bad'}>
+                    {gatewayConnected ? 'Connected' : 'Unavailable'}
                   </b>
                 </div>
                 <div className="sys-row">

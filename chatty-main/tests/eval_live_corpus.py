@@ -29,7 +29,7 @@ OUT_DIR = Path(os.getenv("RND2_EVAL_OUT_DIR", str(PROJECT_ROOT / "evaluation" / 
 
 
 def call_chat(question, history=None, timeout=1200, api=None):
-    body = json.dumps({"question": question, "history": history or []}).encode()
+    body = json.dumps({"question": question, "history": history or [], "scope_mode": "collection"}).encode()
     started = time.time()
     with urlopen(Request((api or API).rstrip("/") + "/chat", data=body,
                          headers={"Content-Type": "application/json"}), timeout=timeout) as resp:

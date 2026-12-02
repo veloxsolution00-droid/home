@@ -312,3 +312,147 @@ def test_13_ollama_network_and_timeout_failures(monkeypatch):
     assert res_fail["status"] == "processing_error"
     assert res_fail["abstained"] is True
     assert "Ollama" in res_fail["answer"]
+
+
+def test_task1_common_word_false_positives_and_semantic_false_negatives(monkeypatch):
+    import app.rag.chat as chat
+    import app.retrieval.store as store
+    from app.rag.planner import SOURCE_MODE_GENERAL, SOURCE_MODE_SINGLE, classify_source_mode
+
+    docs = [{"document_id": "d_eng", "filename": "fab_operations_2026.pdf", "processing_status": "indexed", "indexing_status": "complete"}]
+    # Corpus has common everyday words ("solar", "energy", "water", "inflation", "price", "power") alongside niche ones
+    vocab = ["solar", "energy", "powers", "water", "inflation", "price", "photolithography", "wafer", "cryogenic"]
+
+    r_fp1 = classify_source_mode(
+        "Explain how solar energy powers water desalination.",
+        scope_mode="auto",
+        indexed_documents=docs,
+        vocabulary=vocab,
+        lexical_stats=(20, {"solar": 9, "energy": 12, "powers": 8, "water": 10}),
+    )
+    assert r_fp1["source_mode"] == SOURCE_MODE_GENERAL
+    assert r_fp1["requires_retrieval"] is False
+
+    r_fp2 = classify_source_mode(
+        "What causes economic price inflation?",
+        scope_mode="auto",
+        indexed_documents=docs,
+        vocabulary=vocab,
+    )
+    assert r_fp2["source_mode"] == SOURCE_MODE_GENERAL
+
+    # Stray single-term incidental match (1 of 2 distinctive terms) in large corpus must not false-trigger retrieval
+    r_fp3 = classify_source_mode(
+        "What is the boiling point of water at sea level in Celsius?",
+        scope_mode="auto",
+        indexed_documents=docs,
+        vocabulary=vocab + ["boiling", "water", "level", "point"],
+        lexical_stats=(14223, {"boiling": 10, "level": 481, "point": 588, "water": 342}),
+    )
+    assert r_fp3["source_mode"] == SOURCE_MODE_GENERAL
+    assert r_fp3["requires_retrieval"] is False
+
+    # Document-relevance false negative caught via semantic probe (paraphrased holiday/leave -> paid time off)
+    hr_docs = [{"document_id": "d_hr", "filename": "benefits.docx", "processing_status": "indexed", "indexing_status": "complete"}]
+    hr_hits = {"d_hr": [_fake_hit("d_hr", "benefits.docx", "Page 1", "Full-time staff accrue 20 days of paid time off annually.")]}
+    search_calls = _patch_minimal_env(monkeypatch, chat, hr_docs, hr_hits)
+    monkeypatch.setattr(chat, "indexed_vocabulary", lambda: ["accrue", "annual", "benefits"])
+    monkeypatch.setattr(store, "semantic_relevance_probe", lambda *a, **kw: {
+        "checked": True, "matched": True, "max_similarity": 0.75, "matched_document_ids": ["d_hr"]
+    })
+    monkeypatch.setattr(chat.settings, "verify_answers", False)
+    monkeypatch.setattr(chat, "generate", lambda *a, **kw: "Full-time staff accrue 20 days of paid time off annually [1].")
+
+    res_fn = chat.answer("How much holiday leave do workers get?", scope_mode="auto")
+    assert res_fn["source_mode"] == SOURCE_MODE_SINGLE
+    assert res_fn["routing"]["reason"] == "semantic_probe_matched"
+    assert len(search_calls) >= 1
+    assert "20 days" in res_fn["answer"]
+
+
+def test_task2_api_chat_request_defaults_to_auto_and_preserves_explicit(monkeypatch):
+    from fastapi.testclient import TestClient
+    import app.main as main_mod
+
+    req = main_mod.ChatRequest(question="Explain gravity.")
+    assert req.scope_mode == "auto"
+
+    seen_calls = []
+
+    def fake_answer(q, **kwargs):
+        seen_calls.append({"question": q, **kwargs})
+        return {
+            "question": q,
+            "status": "success",
+            "answer": "Gravity attracts mass.",
+            "sources": [],
+            "abstained": False,
+            "source_mode": "general_knowledge" if kwargs.get("scope_mode") != "collection" else "single_document",
+        }
+
+    monkeypatch.setattr(main_mod, "answer", fake_answer)
+    client = TestClient(main_mod.app)
+
+    r_default = client.post("/chat", json={"question": "Explain gravity."})
+    assert r_default.status_code == 200
+    assert seen_calls[-1]["scope_mode"] == "auto"
+
+    r_col = client.post("/chat", json={"question": "Check revenue.", "scope_mode": "collection"})
+    assert r_col.status_code == 200
+    assert seen_calls[-1]["scope_mode"] == "collection"
+
+
+def test_meta_comparison_focus_question_not_rejected_by_sufficiency():
+    from app.rag.sufficiency import SUFFICIENT, assess_evidence_sufficiency
+
+    hits = [
+        {
+            "id": "c1",
+            "text": "Cold chain vaccines and biological reagents must be kept between 2 C and 8 C.",
+            "similarity": 0.48,
+            "metadata": {"document_id": "doc_lab", "filename": "lab_protocol.txt", "source_location": "Page 1"},
+        },
+        {
+            "id": "c2",
+            "text": "Consolidated revenues increased 12 percent year over year across enterprise cloud subscriptions.",
+            "similarity": 0.46,
+            "metadata": {"document_id": "doc_fin", "filename": "form10-k.pdf", "source_location": "Page 4"},
+        },
+    ]
+    verdict = assess_evidence_sufficiency("Compare the main focus of these documents.", hits)
+    assert verdict["state"] == SUFFICIENT
+    assert verdict["abstain"] is False
+
+
+def test_ollama_http_helpers_bypass_env_proxy(monkeypatch):
+    from app.retrieval import ollama
+
+    observed = {}
+
+    class _FakeSess:
+        def __init__(self):
+            self.trust_env = True
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url, **kwargs):
+            observed["get_trust_env"] = self.trust_env
+            observed["get_url"] = url
+            return "ok_get"
+
+        def post(self, url, **kwargs):
+            observed["post_trust_env"] = self.trust_env
+            observed["post_url"] = url
+            return "ok_post"
+
+    monkeypatch.setattr(ollama.requests, "Session", _FakeSess)
+    assert ollama._ollama_get("http://192.168.0.199:11434/api/tags", timeout=(2.0, 5.0)) == "ok_get"
+    assert observed["get_trust_env"] is False
+    assert ollama._ollama_post("http://192.168.0.199:11434/api/generate", json={}, timeout=(2.0, 5.0)) == "ok_post"
+    assert observed["post_trust_env"] is False
+
+

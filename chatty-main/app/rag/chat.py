@@ -27,7 +27,7 @@ from app.rag.answer_validator import (validate_answer as validate_citation_refer
 from app.rag.citations import (cite_verbatim_urls, cite_supported_uncited_sentences,
                                realign_numeric_citations, realign_entity_citations,
                                normalize_citation_punctuation, _sentences)
-from app.rag.sufficiency import assess_evidence_sufficiency
+from app.rag.sufficiency import assess_evidence_sufficiency, _content_terms as _sufficiency_content_terms
 from app.reasoning.conflict_resolver import inspect_conflicts
 from app.rag.planner import correct_query_from_vocabulary
 from app.storage.database import indexed_vocabulary
@@ -954,7 +954,7 @@ _COMMON_TYPOS = {
     "anwser": "answer", "extrat": "extract", "ectract": "extract",
     "summery": "summary", "teh": "the", "recieve": "receive",
     "wht": "what", "wat": "what", "wats": "what is", "abt": "about",
-    "hav": "have", "dose": "does", "wrk": "work", "copys": "copies",
+    "hav": "have", "wrk": "work", "copys": "copies",
     "anual": "annual", "platfrm": "platform", "manufcturing": "manufacturing",
     "solutons": "solutions", "solushuns": "solutions", "revenew": "revenue",
     "marige": "marriage", "compny": "company", "resum": "resume",
@@ -2809,7 +2809,27 @@ def _answer_one(question, indexed, owner_id, doc_types=None, response_mode="norm
         for i, hit in enumerate(hits, 1)
     )
     task_type = classify_question(normalized)
-    guidance = answer_instructions(task_type)
+    distinct_hit_docs = {
+        str((hit.get("metadata") or {}).get("document_id") or (hit.get("metadata") or {}).get("filename") or "")
+        for hit in hits
+    } - {""}
+    is_broad_overview_compare = bool(
+        task_type in ("comparison", "summary")
+        and len(distinct_hit_docs) >= 2
+        and not _sufficiency_content_terms(normalized)
+    )
+    if is_broad_overview_compare:
+        doc_label_list = ", ".join(sorted({
+            str((hit.get("metadata") or {}).get("filename") or (hit.get("metadata") or {}).get("document_id") or "")
+            for hit in hits
+        } - {""}))
+        guidance = (
+            f"Compare the primary subject, purpose, and key topics covered by EVERY ONE of these distinct documents ({doc_label_list}) using <EVIDENCE>. "
+            "Write at least one cited bullet or sentence for EACH document listed above, refer to each document by filename (do not mistake passage numbers [1], [2], ... for separate documents), "
+            "contrast their focus clearly using only cited facts, and end every factual sentence with its passage number in brackets (e.g. [1])."
+        )
+    else:
+        guidance = answer_instructions(task_type)
     type_guidance = _TYPE_GUIDANCE.get(doc_type, "")
     if task_type == "calculation":
         plan_prompt = (
@@ -2943,7 +2963,8 @@ def _answer_one(question, indexed, owner_id, doc_types=None, response_mode="norm
     refusal_recovery_attempted = False
     if ((generation_abstention or placeholder_draft)
             and (_evidence_looks_relevant(normalized, hits, retrieval)
-                 or (task_type == "summary" and len(hits) > 0 and len(indexed) == 1))
+                 or (task_type == "summary" and len(hits) > 0 and len(indexed) == 1)
+                 or is_broad_overview_compare)
             and not _has_unmatched_question_anchor(normalized, evidence)):
         # A refusal or placeholder template draft can occur even when retrieval found
         # relevant passages. Make one bounded re-answer attempt, requiring exact verbatim values.
@@ -3527,12 +3548,21 @@ def answer(question, owner_id="local", history=None, scope_mode="collection", do
     named_in_query = [did for did in _named_documents_in_corpus(resolved_question, indexed_docs_meta) if did in indexed]
     hist_doc_ids = history_referenced_documents(history, indexed_docs_meta)
     vocab_for_routing = None
+    lexical_stats_for_routing = None
     if effective_scope_mode == "auto" and indexed:
         try:
             vocab_for_routing = indexed_vocabulary()
         except Exception:
             vocab_for_routing = None
+        try:
+            from app.storage.database import indexed_lexical_statistics
+            q_terms_stat = [t for t in re.findall(r"[a-z]{4,}", resolved_question.lower()) if len(t) >= 4]
+            if q_terms_stat:
+                lexical_stats_for_routing = indexed_lexical_statistics(q_terms_stat)
+        except Exception:
+            lexical_stats_for_routing = None
 
+    is_fu = bool(has_prior_history and _needs_context_resolution(question))
     routing = classify_source_mode(
         resolved_question,
         scope_mode=effective_scope_mode,
@@ -3542,8 +3572,45 @@ def answer(question, owner_id="local", history=None, scope_mode="collection", do
         history=history,
         history_document_ids=hist_doc_ids,
         vocabulary=vocab_for_routing,
-        is_followup_question=(has_prior_history and _needs_context_resolution(question)),
+        lexical_stats=lexical_stats_for_routing,
+        is_followup_question=is_fu,
     )
+
+    # Stage 2 semantic routing check: catch paraphrased document-relevant questions
+    # whose exact keywords missed FTS overlap without falsely routing general questions.
+    if (
+        effective_scope_mode == "auto"
+        and indexed
+        and routing["source_mode"] == SOURCE_MODE_GENERAL
+        and routing.get("reason") == "no_distinctive_corpus_overlap"
+        and not is_fu
+    ):
+        try:
+            from app.retrieval.store import semantic_relevance_probe
+            probe_thresh = 0.70 if len(indexed) > 3 else 0.63
+            probe = semantic_relevance_probe(
+                resolved_question,
+                owner_id=owner_id,
+                allowed_doc_ids=indexed,
+                threshold=probe_thresh,
+            )
+            if probe.get("matched"):
+                matched_dids = [d for d in (probe.get("matched_document_ids") or []) if d in indexed]
+                routing = {
+                    "source_mode": SOURCE_MODE_SINGLE if len(matched_dids) == 1 else SOURCE_MODE_MULTI,
+                    "document_only": False,
+                    "explicit_user_scope": False,
+                    "requires_retrieval": True,
+                    "target_document_ids": matched_dids or list(indexed),
+                    "ambiguous": False,
+                    "clarification_question": None,
+                    "reason": "semantic_probe_matched",
+                    "probe_similarity": probe.get("max_similarity"),
+                }
+            elif probe.get("checked"):
+                routing = {**routing, "probe_similarity": probe.get("max_similarity")}
+        except Exception:
+            logger.debug("Semantic routing probe skipped", exc_info=True)
 
     trace.record_step(
         WorkflowStage.SCOPE_RESOLUTION,
@@ -3657,6 +3724,18 @@ def answer(question, owner_id="local", history=None, scope_mode="collection", do
     )
 
     answer_plan = build_answer_plan(questions)
+    # In mixed mode, extract the document-facing half of the question for strict document retrieval/verification
+    doc_focus_questions = questions
+    if routing["source_mode"] == SOURCE_MODE_MIXED and not routing["document_only"] and len(questions) == 1:
+        cleaned_doc_q = re.sub(
+            r"\b(?:and\s+)?(?:tell\s+me\s+)?how\s+(?:does\s+|do\s+)?(?:it|this|that)\s+compar(?:e|es)\s+(?:to|with)\s+(?:modern|industry|best|general|standard)\b.*$",
+            "",
+            questions[0],
+            flags=re.I,
+        ).strip(" .,;:")
+        if len(cleaned_doc_q.split()) >= 4:
+            doc_focus_questions = [cleaned_doc_q]
+
     def _call_answer_one(item):
         try:
             return _answer_one(
@@ -3672,7 +3751,7 @@ def answer(question, owner_id="local", history=None, scope_mode="collection", do
             except TypeError:
                 return _answer_one(item, effective_indexed, owner_id, doc_types)
 
-    answers = [_call_answer_one(item) for item in questions]
+    answers = [_call_answer_one(item) for item in doc_focus_questions]
     if len(answers) == 1:
         result = answers[0]
         result["response_mode"] = mode_cfg["label"]
@@ -3709,6 +3788,7 @@ def answer(question, owner_id="local", history=None, scope_mode="collection", do
 
         if is_compare_scope or q_type == "comparison" or len(doc_names) > 1:
             try:
+                from app.retrieval import store as _store_mod
                 from app.reasoning.comparison import (
                     extract_observations_from_sources,
                     build_comparison_table,
@@ -3808,6 +3888,7 @@ def answer(question, owner_id="local", history=None, scope_mode="collection", do
     comp_table, comp_markdown = None, None
     if is_compare_scope or len(doc_names) > 1:
         try:
+            from app.retrieval import store as _store_mod
             from app.reasoning.comparison import (
                 extract_observations_from_sources,
                 build_comparison_table,

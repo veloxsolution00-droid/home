@@ -8,6 +8,27 @@ from contextlib import contextmanager
 from threading import BoundedSemaphore
 from urllib.parse import urlparse
 import requests
+
+_ORIG_REQUESTS_GET = requests.get
+_ORIG_REQUESTS_POST = requests.post
+
+
+def _ollama_get(url: str, **kwargs):
+    """Issue a GET request bypassing env proxies for direct LAN Ollama connections."""
+    if requests.get is _ORIG_REQUESTS_GET:
+        with requests.Session() as sess:
+            sess.trust_env = False
+            return sess.get(url, **kwargs)
+    return requests.get(url, **kwargs)
+
+
+def _ollama_post(url: str, **kwargs):
+    """Issue a POST request bypassing env proxies for direct LAN Ollama connections."""
+    if requests.post is _ORIG_REQUESTS_POST:
+        with requests.Session() as sess:
+            sess.trust_env = False
+            return sess.post(url, **kwargs)
+    return requests.post(url, **kwargs)
 from app.core.config import (
     settings,
     is_placeholder_ollama_url,
@@ -158,7 +179,7 @@ def inference_slot(operation="inference"):
 def _model_names(base_url: str | None = None):
     url = (base_url or _resolve_ollama_base_url()).rstrip("/")
     try:
-        response = requests.get(f"{url}/api/tags", timeout=_lan_timeout(15.0))
+        response = _ollama_get(f"{url}/api/tags", timeout=_lan_timeout(15.0))
         response.raise_for_status()
         return [item.get("name", "") for item in response.json().get("models", [])]
     except requests.RequestException as exc:
@@ -416,7 +437,7 @@ def diagnose_remote_ollama(model: str | None = None) -> dict:
 
     ps_entry = None
     try:
-        ps_resp = requests.get(f"{base_url}/api/ps", timeout=_lan_timeout(10.0))
+        ps_resp = _ollama_get(f"{base_url}/api/ps", timeout=_lan_timeout(10.0))
         if ps_resp.status_code == 200:
             ps_json = ps_resp.json()
             ps_models = ps_json.get("models") if isinstance(ps_json, dict) else []
@@ -429,7 +450,7 @@ def diagnose_remote_ollama(model: str | None = None) -> dict:
     show_payload = None
     if model_available:
         try:
-            show_resp = requests.post(
+            show_resp = _ollama_post(
                 f"{base_url}/api/show",
                 json={"model": target_model},
                 timeout=_lan_timeout(10.0),
@@ -540,7 +561,7 @@ def status():
         }
     if llm_backend == "llama_cpp":
         try:
-            r = requests.get(f"{base_url}/health", timeout=_lan_timeout(10.0))
+            r = _ollama_get(f"{base_url}/health", timeout=_lan_timeout(10.0))
             gen_ok = r.status_code == 200
         except requests.RequestException as exc:
             return {
@@ -622,7 +643,7 @@ def _request_model(model, endpoint, payload, timeout):
     base_url = _resolve_ollama_base_url()
     request_started = time.perf_counter()
     try:
-        response = requests.post(
+        response = _ollama_post(
             f"{base_url}{endpoint}",
             json=payload,
             timeout=_lan_timeout(timeout),
@@ -689,7 +710,7 @@ def embed(texts):
         url = f"{base_url}/api/embed"
         request_started = time.perf_counter()
         try:
-            response = requests.post(
+            response = _ollama_post(
                 url,
                 json={"model": settings.embedding_model, "input": texts},
                 timeout=_lan_timeout(settings.timeout),

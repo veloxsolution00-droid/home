@@ -480,6 +480,11 @@ button:disabled {
   background: var(--color-bad);
 }
 
+.dot-warn {
+  background: var(--color-warn);
+  box-shadow: 0 0 6px var(--color-warn);
+}
+
 .status-label {
   margin-left: auto;
   font-size: 11px;
