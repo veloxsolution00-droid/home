@@ -460,3 +460,94 @@ def test_failed_original_copy_does_not_leave_orphan_upload(monkeypatch, tmp_path
     with pytest.raises(OSError, match="disk full"):
         extractor.ingest(str(staged), None, filename="broken.txt")
     assert not list(uploads.glob("*"))
+
+
+def test_reconcile_stamps_last_reconciled_at_and_logs_fts_mismatch(monkeypatch, tmp_path):
+    from tests.test_persistence import configure_test_storage
+    from app.services import documents
+
+    db = configure_test_storage(monkeypatch, tmp_path)
+    _document(db, tmp_path, document_id="doc-ok", status="indexed", chunk_count=2)
+    _document(db, tmp_path, document_id="doc-fts-bad", status="indexed", chunk_count=3)
+    db.index_chunks([
+        {
+            "id": f"doc-ok-{i}",
+            "text": f"evidence {i}",
+            "metadata": {"document_id": "doc-ok", "owner_id": "local", "filename": "doc-ok.txt", "source_location": "p1"},
+        }
+        for i in range(2)
+    ])
+    fake_store = types.SimpleNamespace(
+        list_chunk_document_ids=lambda: {"doc-ok", "doc-fts-bad"},
+        document_chunk_count=lambda did: 2 if did == "doc-ok" else 3,
+        delete=lambda did: None,
+        rebuild_fts_for_document=lambda did: None,
+    )
+    monkeypatch.setattr(documents, "store", fake_store)
+
+    events = documents.reconcile()
+
+    doc_ok = db.get_document("doc-ok")
+    doc_bad = db.get_document("doc-fts-bad")
+    assert doc_ok["last_reconciled_at"] is not None
+    assert doc_ok["processing_status"] == "indexed"
+    assert doc_bad["last_reconciled_at"] is not None
+    assert doc_bad["processing_status"] == "recovery_required"
+    assert any("FTS index mismatch" in e for e in events)
+    assert any(
+        ev["event_type"] == "fts_index_mismatch" and ev["document_id"] == "doc-fts-bad"
+        for ev in db.recovery_events()
+    )
+
+
+def test_reconcile_orphan_cleanup_is_opt_in_and_respects_active_jobs(monkeypatch, tmp_path):
+    from tests.test_persistence import configure_test_storage
+    from fastapi.testclient import TestClient
+    import app.main as main_mod
+    from app.services import documents
+
+    db = configure_test_storage(monkeypatch, tmp_path)
+    orphan_file = tmp_path / "compat.txt"
+    orphan_file.write_text("hello", encoding="utf-8")
+    documents.save_document("doc-compat", "compat.txt", ".txt", str(orphan_file), file_size=5)
+    assert db.get_document("doc-compat")["source_metadata"] == {"file_size": 5}
+
+    now = datetime.now(timezone.utc).isoformat()
+    db.create_job({
+        "job_id": "job-active", "owner_id": "local", "filename": "active.txt",
+        "staged_path": str(tmp_path / "active.staged"), "size_bytes": 10,
+        "status": "processing", "created_at": now, "updated_at": now,
+        "document_id": "orphan-active",
+    })
+    db.index_chunks([
+        {"id": "c-fts-only", "text": "fts orphan", "metadata": {"document_id": "orphan-fts", "owner_id": "local"}},
+        {"id": "c-vec-only", "text": "vec orphan", "metadata": {"document_id": "orphan-vec", "owner_id": "local"}},
+    ])
+
+    deleted = []
+    fake_store = types.SimpleNamespace(
+        list_chunk_document_ids=lambda: {"orphan-vec", "orphan-active"},
+        document_chunk_count=lambda did: 0,
+        delete=lambda did: deleted.append(did) or db.remove_indexed_chunks(did),
+        rebuild_fts_for_document=lambda did: None,
+    )
+    monkeypatch.setattr(documents, "store", fake_store)
+
+    # Default reconcile() detects orphans without deleting anything
+    detect_events = documents.reconcile()
+    assert deleted == []
+    assert {"orphan-fts", "orphan-vec"} <= db.indexed_document_ids()
+    assert any("Orphan ChromaDB document IDs detected: 2" in e for e in detect_events)
+
+    # Opt-in cleanup via API purges orphan-vec and orphan-fts while sparing orphan-active
+    monkeypatch.setattr(main_mod, "startup_recovery", lambda: None)
+    monkeypatch.setattr(main_mod, "shutdown_queue", lambda: None)
+    with TestClient(main_mod.app) as client:
+        resp = client.post("/admin/reconcile?purge_orphans=true")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert deleted == ["orphan-vec"]
+    assert "orphan-fts" not in db.indexed_document_ids()
+    assert "orphan-vec" not in db.indexed_document_ids()
+    assert any("Purged orphan ChromaDB document IDs: 1" in e for e in body["events"])
+    assert any("Purged orphan SQLite FTS document IDs: 1" in e for e in body["events"])

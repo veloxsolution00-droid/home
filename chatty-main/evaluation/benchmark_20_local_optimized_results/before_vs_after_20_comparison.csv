@@ -1,0 +1,21 @@
+id,category,before_passed,after_passed,before_wall_s,after_wall_s,delta_s,speedup_pct,question
+B001,document_factual,False,True,153.262,133.77,-19.492,12.72,"According to the RBI Annual Report 2025-26, under which section of the Reserve Bank of India Act, 1934 is the Central Board report submitted?"
+B014,document_factual,True,True,136.177,98.771,-37.406,27.47,"In World health statistics 2024, what happened to advances attained in the MDG era since 2015?"
+B023,document_factual,True,True,105.856,68.446,-37.41,35.34,"In Global Economic Prospects June 2026, when is global economic activity expected to firm as energy supplies recover?"
+B028,document_factual,True,True,95.067,67.16,-27.907,29.36,"In LLP-Professional-Partnership-Agreement.doc, how is the Capital defined in Clause 1.1?"
+B040,document_factual,True,True,164.596,119.097,-45.499,27.64,"In Don Quixote, what reward was promised that might leave Sancho Panza governor?"
+B047,document_factual,True,True,98.114,65.561,-32.553,33.18,Which SEC Regulation does General Instruction A.(2) in form10-k.pdf direct attention to regarding paper and legibility?
+B054,document_factual,True,True,87.977,69.909,-18.068,20.54,"In Jane Eyre, what position does Jane take at Thornfield Hall?"
+B062,document_factual,True,True,130.623,91.866,-38.757,29.67,"In Franklin's Autobiography, how many members made up the Junto and why did they keep it secret?"
+B069,document_factual,True,True,103.43,71.725,-31.705,30.65,Who is the author and what is the year shown on The Richest Man In Babylon?
+B074,document_factual,False,False,93.13,70.594,-22.536,24.2,"In The Science of Getting Rich, what two subjects is getting rich compared to as an exact science?"
+B002,document_numerical,False,False,249.776,189.821,-59.955,24.0,"In the RBI Annual Report 2025-26, what is the projected real GDP growth for 2026-27?"
+B010,document_numerical,True,True,141.979,105.522,-36.457,25.68,"In NVIDIA's 2026 Annual Review, what throughput per megawatt and cost per token improvements did SemiAnalysis InferenceX measure for GB300 NVL72 compared to Hopper?"
+B018,document_numerical,True,True,130.095,118.266,-11.829,9.09,"In FINAL Annual Report.pdf, what were platform revenue and volume-based revenue in 2025?"
+B033,document_numerical,True,True,98.627,76.996,-21.631,21.93,When was Anna Karenina first published and when was Constance Garnett's translation first published?
+B051,document_numerical,True,True,64.051,45.464,-18.587,29.02,What is the total invoice amount on invoice_2.pdf?
+B081,multi_doc_comparison,True,True,171.82,124.815,-47.005,27.36,Compare PDF Solutions total revenues in 2024 ($179.5 million in PDF Solutions 2024 Annual Report.pdf) versus 2025 ($219 million in FINAL Annual Report.pdf).
+B083,multi_doc_comparison,True,True,199.862,154.078,-45.784,22.91,Compare how The Science of Getting Rich and Think and Grow Rich each describe acquiring riches.
+B086,calculation,True,True,0.251,0.259,0.008,-3.19,What is 10% of 250?
+B091,abstention_missing,True,True,9.188,8.091,-1.097,11.94,What was Apple Inc.'s closing stock price in PDF Solutions 2024 Annual Report.pdf?
+B096,universal_general,True,True,11.208,0.29,-10.918,97.41,What is the boiling point of water at sea level in Celsius?

@@ -352,3 +352,21 @@ Implemented across `app/retrieval/store.py`, `app/retrieval/evidence_selector.py
   * **Total Uncompressed Runtime Assets:** 1,765.40 MB (1.724 GB) — ~180 MB under the 1.9 GB budget.
 * **Fast Verification & Comprehensive Latency Benchmarks:** Includes `scripts/benchmark_10.py` and `scripts/benchmark_40.py` verifying core ground-truth cases across accuracy, retrieval hits, numeric claim validation, and execution times, paired with `scripts/generate_benchmark_excel.py` for client reporting.
 * **Hygiene & Guardrail Updates:** Bare citation-only replies (`[1], [2], [3], [4]`) are rejected (`abstained=True`); dead/unreferenced modules and stale artifacts have been removed.
+
+### 12.2 Phase 2–2.2 Implemented Addendum (Universal Intelligence, 4-Day Cache Purge & Dual Ollama Switcher)
+
+* **Four-Way Source Routing (`scope_mode="auto"` Default):**
+  * `ChatRequest.scope_mode` defaults to `"auto"` ([main.py](file:///c:/Users/Admin/Downloads/chatty-main/chatty-main/app/main.py#L43)) and classifies every turn into `general_knowledge`, `single_document`, `multi_document`, or `mixed_document_and_general` ([planner.py](file:///c:/Users/Admin/Downloads/chatty-main/chatty-main/app/rag/planner.py)), backed by Stage-2 BGE `semantic_relevance_probe` ([store.py](file:///c:/Users/Admin/Downloads/chatty-main/chatty-main/app/retrieval/store.py#L317-L368)).
+  * Prevents common/stray vocabulary false positives on general questions while recovering paraphrased document-relevant questions, preserving explicit scope (`general`, `selected`, `compare`, `collection`), follow-up inheritance, and ambiguity clarification.
+* **Mixed-Source Answering & Claim Provenance:**
+  * Supports general-knowledge chat with 0 or unrelated documents without retrieval, plus blended `mixed_document_and_general` answers separating `document_supported`, `general_knowledge`, and `model_interpretation` claim provenance tags ([chat.py](file:///c:/Users/Admin/Downloads/chatty-main/chatty-main/app/rag/chat.py)).
+* **4-Day Persistent Cache Lifecycle & UI Memory Notice:**
+  * Configured `CACHE_TTL_SECONDS=345600` (4 days) across `config.py`, `database.py`, `.env`, and `.env.example`.
+  * `db_cache_purge_expired` / `cache_manager.purge_expired` deletes SQLite `cache_entries` exceeding 4 days (`expires_at <= now` or `created_at` older than 4 days) before running and caching the new query (including standalone general queries), returning `memory_cleared: true` and `memory_notice: "The previous memory has been cleared."` rendered both inline in the chat stream ([ChatMessage.jsx](file:///c:/Users/Admin/Downloads/chatty-main/chatty-main/app/frontend/src/components/ChatMessage.jsx)) and as a toast alert ([App.jsx](file:///c:/Users/Admin/Downloads/chatty-main/chatty-main/app/frontend/src/App.jsx)) while preserving `chat_sessions`.
+* **Document Reconciliation Hardening ([documents.py](file:///c:/Users/Admin/Downloads/chatty-main/chatty-main/app/services/documents.py)):**
+  * Added batched `last_reconciled_at` stamping (`db.mark_documents_reconciled`), FTS mismatch `recovery_events` logging, opt-in `POST /admin/reconcile?purge_orphans=true` (sparing active ingestion jobs), and removed unused `remove_indexed_chunks`.
+* **Switchable Local PC <-> Remote GPU Ollama Profiles & Legacy GGUF Removal:**
+  * Added `OLLAMA_TARGET` (`local` | `remote`), `OLLAMA_LOCAL_HOST`, `OLLAMA_REMOTE_HOST`, `scripts/switch_ollama.py`, `run.py --ollama`, and `GET/POST /admin/ollama-target` ([ollama.py](file:///c:/Users/Admin/Downloads/chatty-main/chatty-main/app/retrieval/ollama.py), [main.py](file:///c:/Users/Admin/Downloads/chatty-main/chatty-main/app/main.py)).
+  * Removed unused `models/llm/qwen2.5-3b-instruct-q3_k_s.gguf` (`1.354 GiB` reclaimed).
+* **Universal Benchmark Suite (`evaluation/benchmark_100_universal/`):**
+  * Added [benchmark_100.jsonl](file:///c:/Users/Admin/Downloads/chatty-main/chatty-main/evaluation/benchmark_100_universal/benchmark_100.jsonl) and [run_benchmark_100.py](file:///c:/Users/Admin/Downloads/chatty-main/chatty-main/evaluation/benchmark_100_universal/run_benchmark_100.py) covering all 20 indexed corpus documents plus comparison, calculation, missing-evidence abstention, and universal general chat.

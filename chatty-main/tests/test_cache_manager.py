@@ -73,6 +73,7 @@ def test_chat_exact_answer_cache_skips_search_and_generation(tmp_path, monkeypat
     monkeypatch.setattr(settings, "metadata_path", tmp_path)
     monkeypatch.setattr(settings, "cache_enabled", True)
     monkeypatch.setattr(settings, "verify_answers", True)
+    monkeypatch.setattr(settings, "llm_query_understanding_enabled", False)
     monkeypatch.setattr(settings, "min_similarity", 0.25)
     monkeypatch.setattr(settings, "top_k", 5)
     monkeypatch.setattr(chat, "list_docs", lambda owner_id: [{

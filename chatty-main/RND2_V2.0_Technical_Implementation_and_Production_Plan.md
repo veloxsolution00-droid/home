@@ -525,3 +525,24 @@ RND2 is ready for production pilot only after the clean patched package is insta
 * **Hygiene Updates:**
   * Bare citation-only replies (`[1], [2], [3], [4]`) are rejected by both `citations.py` and `chat.py` (`abstained=True`).
   * Deleted unreferenced dead modules (`app/evaluation/question_suite.py`, `app/rag/answer_schema.py`, orphaned `app/ui/{components,pages,styles,styles_loader.py}`), dead duplicate functions in `chat.py`, stale `data/*` runtime files, and old `evaluation/audit/` dumps.
+
+---
+
+# 28. Addendum — Universal Routing, 4-Day Cache Purge, Reconciliation Hardening & Local/Remote Ollama Switcher
+
+* **Universal & Document-Specific Four-Way Source Routing (`app/rag/planner.py`, `app/rag/chat.py`, `app/retrieval/store.py`, `app/main.py`):**
+  * `ChatRequest.scope_mode` defaults to `"auto"` (evaluating `"collection"`, `"selected"`, `"compare"`, `"general"`, `"auto"`).
+  * Stage-1 distinctive lexical overlap (`_COMMON_GENERAL_WORDS`, `_AMBIGUOUS_COMPARE_GENERAL_RE`, title/alias tokens) plus Stage-2 BGE Small ONNX `semantic_relevance_probe()` (`probe_thresh = 0.70 if len(indexed) > 3 else 0.63`) routes accurately across `general_knowledge`, `single_document`, `multi_document`, and `mixed_document_and_general`.
+  * `_augment_mixed_source_answer()` separates document-grounded citations (`document_supported`) from general model knowledge (`general_knowledge`, `model_interpretation`), while explicit document scopes preserve strict document-only abstention.
+* **4-Day Cache Expiry, Purge & UI Notice (`app/core/config.py`, `app/storage/database.py`, `app/cache/manager/__init__.py`, `app/rag/chat.py`, `app/frontend/src/`):**
+  * Default `CACHE_TTL_SECONDS` updated to `345600` (4 days = 345,600s).
+  * `db_cache_purge_expired()` and `cache_manager.purge_expired()` purge expired in-memory and SQLite `cache_entries` rows (`expires_at <= now` or `created_at <= now - ttl`) at the start of `answer()` before executing and caching the new query (including standalone `"general"` cache entries when history is empty).
+  * Responses include `memory_cleared` and `memory_notice` (`"The previous memory has been cleared."`), persisted on assistant messages in `chat_sessions` (`POST /chat`) and rendered in React via both inline `.memory-cleared-notice` banners (`ChatMessage.jsx`) and toast notifications (`App.jsx`).
+* **Reconciliation & Registry Hardening (`app/services/documents.py`, `app/storage/database.py`, `app/main.py`):**
+  * `reconcile(purge_orphans=False)` preserves detect-only safety on startup, stamps `last_reconciled_at` in one batched SQLite transaction (`db.mark_documents_reconciled()`), logs `fts_index_mismatch` to `recovery_events`, and supports opt-in `POST /admin/reconcile?purge_orphans=true` (skipping active ingestion job IDs). Removed unused `remove_indexed_chunks`.
+* **Local PC <-> Remote GPU Ollama Profile Switcher (`app/core/config.py`, `app/retrieval/ollama.py`, `app/main.py`, `run.py`, `scripts/switch_ollama.py`):**
+  * Added `OLLAMA_TARGET` (`local` | `remote`), `OLLAMA_LOCAL_HOST` (`http://127.0.0.1:11434`), and saved `OLLAMA_REMOTE_HOST` without breaking explicit `OLLAMA_HOST`/`REQUIRE_REMOTE_OLLAMA` overrides (`ContextVar` constructor tracking in `Settings`).
+  * Exposed `switch_ollama_target()` / `get_ollama_target_info()` via `GET/POST /admin/ollama-target`, `python run.py --ollama {local,remote}`, and `python scripts/switch_ollama.py {local,remote,status}`.
+  * Removed the unused `models/llm/qwen2.5-3b-instruct-q3_k_s.gguf` artifact (`1.354 GiB` reclaimed; recorded in `models/llm/LEGACY_ARTIFACT.md`).
+* **Universal 100-Case Evaluation Harness (`evaluation/benchmark_100_universal/`):**
+  * Added `benchmark_100.jsonl` and `run_benchmark_100.py` covering all 20 live documents plus multi-document comparison, calculation, missing-evidence abstention, and universal general chat.

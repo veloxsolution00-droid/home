@@ -1,4 +1,4 @@
-# PyInstaller spec for RND2.exe (--onedir, lean English ONNX + llama-server build)
+# PyInstaller spec for RND2.exe (--onedir, lean English ONNX + Ollama runtime build)
 # Build via: pyinstaller --clean --noconfirm packaging/windows/rnd2.spec
 from pathlib import Path
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules

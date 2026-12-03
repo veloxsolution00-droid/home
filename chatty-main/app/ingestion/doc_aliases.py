@@ -108,8 +108,8 @@ def extract_document_aliases(
     _generic_cap_stop = {
         "Annual", "Report", "Board", "Directors", "Central", "Fiscal", "Year",
         "Ended", "Table", "Contents", "Chapter", "Section", "Page", "Part",
-        "Monitoring", "Driving", "Smart", "Solutions", "For", "The", "This",
-        "All", "Rights", "Reserved", "United", "States", "Form", "Consolidated",
+        "For", "The", "This", "All", "Rights", "Reserved", "United", "States",
+        "Form", "Consolidated",
     }
 
     # 4a. Corporate names (e.g. "ACME LABS, INC.", "Global Robotics Ltd.")

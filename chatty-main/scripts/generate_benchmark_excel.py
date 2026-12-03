@@ -346,13 +346,13 @@ def build_summary_sheet(wb, records, meta):
     ws.row_dimensions[row].height = 22
 
     config_items = [
-        ("Inference Server", "llama-server.exe (Windows CPU Native Build b12606)", "Local loopback HTTP endpoint at 127.0.0.1:11435; strictly offline with zero external network egress"),
-        ("Generative LLM", "qwen2.5-3b-instruct-q3_k_s.gguf (1,386.98 MB)", "Quantized 3B instruction model optimized for fast CPU inference and grounded factuality"),
+        ("Inference Server", "Ollama (`local` 127.0.0.1:11434 or `remote` LAN GPU)", "Switchable Ollama HTTP endpoint keeping document storage and ONNX retrieval local"),
+        ("Generative LLM", "qwen2.5:3b (Ollama runtime)", "Quantized 3B instruction model via Ollama for grounded answer synthesis"),
         ("Dense Embedder", "bge-small-en-v1.5-int8 ONNX (32.44 MB)", "384-dimensional dense semantic vector representation running on ONNX Runtime CPU"),
         ("Reranker Model", "bge-reranker-base-int8 ONNX (266.36 MB)", "Cross-encoder scoring top hybrid candidate passages to eliminate irrelevant noise"),
         ("Lexical Search", "SQLite FTS5 Full-Text Search", "BM25 keyword retrieval with porter stemming and exact token matching"),
-        ("Vector Database", "ChromaDB Persistent Client", "Local disk-persisted vector store maintaining 3,244 embeddings at data/chroma_db/"),
-        ("Context Window", "4,096 Tokens (Upgraded from 2,048)", "Configured with safety margins to prevent token overflows during multi-table retrieval"),
+        ("Vector Database", "ChromaDB Persistent Client", "Local disk-persisted vector store maintaining indexed embeddings dynamically at data/chroma_db/"),
+        ("Context Window", "4,096–8,192 Tokens", "Configured with safety margins to prevent token overflows during multi-table retrieval"),
         ("Attribution Engine", "Strict Bracketed Inline Citations [1], [2]", "Deterministic validation verifying every cited chunk against active retrieval candidates"),
     ]
 

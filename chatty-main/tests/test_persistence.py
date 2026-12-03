@@ -226,3 +226,112 @@ def test_ingestion_persists_original_extracts_and_indexes_without_live_ollama(mo
     assert Path(doc["original_path"]).read_bytes() == payload
     assert Path(doc["extracted_path"]).is_file()
     assert db.get_job(job_id)["document_id"] == result["document_id"]
+
+
+def test_cache_ttl_is_four_days_and_purges_expired_entries(monkeypatch, tmp_path):
+    import time
+    from datetime import datetime, timezone
+    from app.core.config import settings
+
+    db = configure_test_storage(monkeypatch, tmp_path)
+    assert settings.cache_ttl_seconds == 4 * 24 * 3600
+
+    # Insert an entry older than 4 days (even if stored with a legacy 7-day expires_at)
+    five_days_ago = time.time() - (5 * 24 * 3600)
+    five_days_iso = datetime.fromtimestamp(five_days_ago, tz=timezone.utc).isoformat()
+    with db.transaction() as conn:
+        conn.execute(
+            """
+            INSERT INTO cache_entries (
+                cache_id, cache_type, cache_key, payload_json, owner_id,
+                scope_fingerprint, hit_count, created_at, expires_at, last_accessed_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+            """,
+            (
+                "old-1",
+                "general",
+                "old-key",
+                '{"answer":"stale"}',
+                "local",
+                "general",
+                five_days_iso,
+                five_days_ago + 604800,
+                five_days_iso,
+            ),
+        )
+    db.db_cache_put("general", "fresh-key", {"answer": "fresh"}, owner_id="local", scope_fingerprint="general")
+
+    removed = db.db_cache_purge_expired(owner_id="local", max_age_seconds=settings.cache_ttl_seconds)
+    assert removed == 1
+    assert db.db_cache_get("general", "old-key", "local") is None
+    assert db.db_cache_get("general", "fresh-key", "local") == {"answer": "fresh"}
+
+
+def test_chat_purges_expired_cache_returns_memory_notice_and_stores_new_query(monkeypatch, tmp_path):
+    import time
+    from datetime import datetime, timezone
+    from fastapi.testclient import TestClient
+    from app.core.config import settings
+    from app.cache import manager as cache_manager
+    import app.rag.chat as chat_mod
+    import app.main as main_mod
+
+    db = configure_test_storage(monkeypatch, tmp_path)
+    monkeypatch.setattr(settings, "cache_enabled", True)
+    monkeypatch.setattr(settings, "persistent_cache_enabled", True)
+    monkeypatch.setattr(settings, "cache_ttl_seconds", 4 * 24 * 3600)
+    cache_manager.clear()
+
+    # Seed expired (> 4 days) cached memory in SQLite
+    old_ts = time.time() - (4 * 24 * 3600 + 60)
+    old_iso = datetime.fromtimestamp(old_ts, tz=timezone.utc).isoformat()
+    with db.transaction() as conn:
+        conn.execute(
+            """
+            INSERT INTO cache_entries (
+                cache_id, cache_type, cache_key, payload_json, owner_id,
+                scope_fingerprint, hit_count, created_at, expires_at, last_accessed_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+            """,
+            ("expired-1", "general", "expired-key", '{"answer":"old"}', "local", "general", old_iso, old_ts, old_iso),
+        )
+
+    monkeypatch.setattr(chat_mod, "_safe_generate", lambda *a, **kw: "Photosynthesis turns light into chemical energy.")
+    monkeypatch.setattr(main_mod, "startup_recovery", lambda: None)
+    monkeypatch.setattr(main_mod, "shutdown_queue", lambda: None)
+
+    with TestClient(main_mod.app) as client:
+        resp1 = client.post("/chat", json={
+            "question": "How does photosynthesis work?",
+            "scope_mode": "auto",
+            "session_id": "sess-4day",
+        })
+        assert resp1.status_code == 200
+        body1 = resp1.json()
+        assert body1["memory_cleared"] is True
+        assert body1["memory_notice"] == "The previous memory has been cleared."
+        assert "Photosynthesis turns light into chemical energy." in body1["answer"]
+
+        # Verify old expired entry is gone and the new query is stored in cache_entries + chat_sessions
+        with db.connect() as conn:
+            keys = [r[0] for r in conn.execute("SELECT cache_key FROM cache_entries").fetchall()]
+        assert "expired-key" not in keys
+        assert len(keys) == 1
+
+        sess = db.get_chat_session("sess-4day")
+        assert sess is not None
+        assert sess["messages"][-1]["memory_cleared"] is True
+        assert sess["messages"][-1]["memory_notice"] == "The previous memory has been cleared."
+
+        # Follow-up/second query within 4 days should NOT report memory cleared
+        resp2 = client.post("/chat", json={
+            "question": "Explain gravity briefly.",
+            "scope_mode": "auto",
+            "session_id": "sess-4day",
+        })
+        assert resp2.status_code == 200
+        body2 = resp2.json()
+        assert body2["memory_cleared"] is False
+        assert body2["memory_notice"] is None
+
+    cache_manager.clear()

@@ -1,6 +1,7 @@
 import ipaddress
 import os
 import re
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -103,7 +104,7 @@ def is_private_lan_host(host: str) -> bool:
         return False
     try:
         ip = ipaddress.ip_address(clean)
-        return ip.is_private and not ip.is_loopback and not ip.is_unspecified
+        return ip.is_private and not ip.is_loopback and not ip.is_unspecified and not ip.is_link_local
     except ValueError:
         if clean.isdigit():
             return False
@@ -160,7 +161,7 @@ def is_allowed_request_host(raw_host: str, *, allow_lan: bool = True) -> bool:
         ip = ipaddress.ip_address(host)
         if ip.is_loopback:
             return True
-        return bool(allow_lan and ip.is_private and not ip.is_unspecified)
+        return bool(allow_lan and ip.is_private and not ip.is_unspecified and not ip.is_link_local)
     except ValueError:
         return bool(allow_lan and is_private_lan_host(host))
 
@@ -259,13 +260,23 @@ def validate_ollama_runtime_config(cfg: Any = None, *, env_host: str | None = No
 
 
 ROOT = Path(__file__).resolve().parents[2]
+_CTOR_FIELDS: ContextVar[frozenset[str]] = ContextVar("_CTOR_FIELDS", default=frozenset())
 
 
 class Settings(BaseSettings):
+    def __init__(self, **values: Any) -> None:
+        token = _CTOR_FIELDS.set(frozenset(values.keys()))
+        try:
+            super().__init__(**values)
+        finally:
+            _CTOR_FIELDS.reset(token)
 
     # REMOTE / LOCAL LLM CONFIGURATION
 
-    llm_backend: str = "ollama"  # "ollama" (remote GPU) or "llama_cpp"
+    llm_backend: str = "ollama"  # "ollama" (remote GPU or local PC) or "llama_cpp"
+    ollama_target: str = ""  # "", "local", or "remote"
+    ollama_local_host: str = "http://127.0.0.1:11434"
+    ollama_remote_host: str = ""
     require_remote_ollama: bool = True
     allow_lan_access: bool = False
     api_access_token: str = ""
@@ -276,8 +287,8 @@ class Settings(BaseSettings):
     reranker_backend: str = "onnx"  # "onnx" or "sentence_transformers"
     ollama_host: str = ""
     ollama_base_url: str = ""
-    llm_threads: int = 2
-    onnx_threads: int = 2
+    llm_threads: int = 3
+    onnx_threads: int = 3
 
     # Pinned supported generation model on Ollama.
     generation_model: str = "qwen2.5:3b"
@@ -420,7 +431,7 @@ class Settings(BaseSettings):
     # LLM CONTEXT CONFIGURATION
 
     max_context_chars: int = 9200
-    model_context_tokens: int = 8192
+    model_context_tokens: int = 5120
     context_safety_tokens: int = 400
     context_chars_per_token: float = 2.6
 
@@ -436,7 +447,7 @@ class Settings(BaseSettings):
 
     cache_enabled: bool = True
     persistent_cache_enabled: bool = True
-    cache_ttl_seconds: int = 604800
+    cache_ttl_seconds: int = 345600
     cache_max_entries: int = 2000
 
     semantic_retrieval_threshold: float = 0.94
@@ -462,7 +473,41 @@ class Settings(BaseSettings):
     # INITIALIZATION AND PATH VALIDATION
 
     def model_post_init(self, __context: Any) -> None:
-        raw_ollama = (self.ollama_host or "").strip() or (self.ollama_base_url or "").strip()
+        raw_target = str(getattr(self, "ollama_target", "") or "").strip().lower()
+        local_host = normalize_ollama_url(str(getattr(self, "ollama_local_host", "") or "http://127.0.0.1:11434"))
+        remote_host = normalize_ollama_url(str(getattr(self, "ollama_remote_host", "") or ""))
+        self.ollama_local_host = local_host
+        self.ollama_remote_host = remote_host
+
+        ctor_fields = _CTOR_FIELDS.get()
+        env_explicit_host_or_remote = (
+            ("OLLAMA_HOST" in os.environ or "REQUIRE_REMOTE_OLLAMA" in os.environ)
+            and "OLLAMA_TARGET" not in os.environ
+        )
+        ctor_explicit_host_or_remote = (
+            bool(ctor_fields & {"ollama_host", "ollama_base_url", "require_remote_ollama"})
+            and "ollama_target" not in ctor_fields
+        )
+        if raw_target and (
+            "ollama_target" in ctor_fields
+            or "OLLAMA_TARGET" in os.environ
+            or (not env_explicit_host_or_remote and not ctor_explicit_host_or_remote)
+        ):
+            if raw_target not in ("local", "remote"):
+                raise ValueError(
+                    f"Unsupported OLLAMA_TARGET={raw_target!r}. Expected 'local' or 'remote'."
+                )
+            self.ollama_target = raw_target
+            if raw_target == "local":
+                self.require_remote_ollama = False
+                raw_ollama = local_host
+            else:
+                self.require_remote_ollama = True
+                raw_ollama = remote_host or (self.ollama_host or "").strip() or (self.ollama_base_url or "").strip()
+        else:
+            self.ollama_target = raw_target
+            raw_ollama = (self.ollama_host or "").strip() or (self.ollama_base_url or "").strip()
+
         normalized_ollama = normalize_ollama_url(raw_ollama)
         self.ollama_host = normalized_ollama
         self.ollama_base_url = normalized_ollama
@@ -520,10 +565,11 @@ class Settings(BaseSettings):
             p = Path(self.reranker_model_path).expanduser()
             self.reranker_model_path = str(p if p.is_absolute() else (ROOT / p).resolve())
 
-        # Reserve half of physical cores (e.g. 2 of 4 on Core i3-8100) for Windows OS
-        self.llm_threads = max(1, min(int(self.llm_threads or 2), 2))
-        self.onnx_threads = max(1, min(int(self.onnx_threads or 2), 2))
-        self.ingestion_workers = max(1, min(int(self.ingestion_workers or 2), 2))
+        # Cap worker threads safely to available CPUs; default 3 leaves 1 core for OS/UI on 4-core hosts
+        cpu_cap = max(2, int(os.cpu_count() or 4))
+        self.llm_threads = max(1, min(int(self.llm_threads or 3), cpu_cap))
+        self.onnx_threads = max(1, min(int(self.onnx_threads or 3), cpu_cap))
+        self.ingestion_workers = max(1, min(int(self.ingestion_workers or 2), max(2, cpu_cap // 2)))
         thread_str = str(self.onnx_threads)
         for env_key in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
             os.environ.setdefault(env_key, thread_str)

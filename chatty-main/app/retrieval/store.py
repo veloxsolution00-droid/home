@@ -243,7 +243,7 @@ def add(records, progress_callback=None):
         len(records), batch_size, total_embed_seconds, total_write_seconds
     )
 
-def search_dense(question, owner_id="local", limit=None, document_id=None, section_heading=None, content_type=None):
+def search_dense(question, owner_id="local", limit=None, document_id=None, document_ids=None, section_heading=None, content_type=None):
     """Run the dense Chroma route independently of lexical retrieval."""
     from app.ingestion.chunk_metadata import normalize_hit_metadata
     try:
@@ -272,8 +272,13 @@ def search_dense(question, owner_id="local", limit=None, document_id=None, secti
     candidate_count = min(max(wanted, wanted * multiplier), collection_count)
     try:
         clauses = [{"owner_id": owner_id}]
+        target_ids = [str(d) for d in (document_ids or []) if d]
         if document_id:
             clauses.append({"document_id": str(document_id)})
+        elif len(target_ids) == 1:
+            clauses.append({"document_id": target_ids[0]})
+        elif len(target_ids) > 1:
+            clauses.append({"document_id": {"$in": target_ids}})
         if section_heading:
             clauses.append({"section_heading": str(section_heading)})
         if content_type:
@@ -368,7 +373,7 @@ def semantic_relevance_probe(
     }
 
 
-def search_keyword(question, owner_id="local", limit=None, document_id=None, section_heading=None, content_type=None):
+def search_keyword(question, owner_id="local", limit=None, document_id=None, document_ids=None, section_heading=None, content_type=None):
     """Run the SQLite FTS5 route independently; it does not require Chroma/Ollama."""
     from app.ingestion.chunk_metadata import normalize_hit_metadata
     question_terms = _query_terms(question)
@@ -376,15 +381,19 @@ def search_keyword(question, owner_id="local", limit=None, document_id=None, sec
         return []
     weights, frequencies, _total_chunks = _query_term_stats(question_terms)
     lexical_limit = max(1, int(limit or settings.lexical_candidate_limit))
+    target_ids = [str(d) for d in (document_ids or []) if d]
+    target_set = set(target_ids)
     results = []
     t_lex0 = time.perf_counter()
     fts_hits = _fts_candidates(
         question, question_terms, weights, frequencies, owner_id, lexical_limit,
-        document_id=document_id,
+        document_id=document_id, document_ids=target_ids or None,
     )
     _record_search_timing("lexical_retrieval_seconds", time.perf_counter() - t_lex0)
     if document_id:
         fts_hits = [h for h in fts_hits if str(h.get("document_id") or "") == str(document_id)]
+    elif target_set:
+        fts_hits = [h for h in fts_hits if str(h.get("document_id") or "") in target_set]
     if section_heading:
         sec_l = str(section_heading).strip().lower()
         fts_hits = [h for h in fts_hits if sec_l in str(h.get("section_heading") or "").lower()]
@@ -427,17 +436,29 @@ def search_keyword(question, owner_id="local", limit=None, document_id=None, sec
     return results[:limit] if limit else results
 
 
-def search(question, owner_id="local", document_id=None, section_heading=None, content_type=None):
-    """Merge independently generated dense and lexical candidates, optionally filtered by doc/section/type."""
+def search(question, owner_id="local", document_id=None, document_ids=None, section_heading=None, content_type=None):
+    """Merge independently generated dense and lexical candidates, optionally filtered by doc/docs/section/type."""
     lexical_weight = max(0.0, min(1.0, float(settings.hybrid_lexical_weight)))
-    dense_hits = search_dense(
-        question, owner_id=owner_id, document_id=document_id,
-        section_heading=section_heading, content_type=content_type,
-    )
-    keyword_hits = search_keyword(
-        question, owner_id=owner_id, document_id=document_id,
-        section_heading=section_heading, content_type=content_type,
-    )
+    try:
+        dense_hits = search_dense(
+            question, owner_id=owner_id, document_id=document_id,
+            document_ids=document_ids, section_heading=section_heading, content_type=content_type,
+        )
+    except TypeError:
+        dense_hits = search_dense(
+            question, owner_id=owner_id, document_id=document_id,
+            section_heading=section_heading, content_type=content_type,
+        )
+    try:
+        keyword_hits = search_keyword(
+            question, owner_id=owner_id, document_id=document_id,
+            document_ids=document_ids, section_heading=section_heading, content_type=content_type,
+        )
+    except TypeError:
+        keyword_hits = search_keyword(
+            question, owner_id=owner_id, document_id=document_id,
+            section_heading=section_heading, content_type=content_type,
+        )
     merged = {}
     question_terms = _query_terms(question)
     weights, _frequencies, _total_chunks = _query_term_stats(question_terms)
@@ -476,7 +497,7 @@ def search(question, owner_id="local", document_id=None, section_heading=None, c
     return results
 
 
-def _fts_candidates(question, question_terms, weights, frequencies, owner_id, limit, document_id=None):
+def _fts_candidates(question, question_terms, weights, frequencies, owner_id, limit, document_id=None, document_ids=None):
     """Merge the bounded FTS routes into one deduplicated candidate list.
 
     Each route is capped at `limit`, so candidate generation stays bounded. A
@@ -503,14 +524,23 @@ def _fts_candidates(question, question_terms, weights, frequencies, owner_id, li
         if acronym_query not in queries:
             queries.append(acronym_query)
 
+    target_ids = [str(d) for d in (document_ids or []) if d]
+    target_set = set(target_ids)
     merged = {}
     for query in queries:
         try:
-            hits = db.search_indexed_chunks(query, owner_id, limit, document_id=document_id)
+            hits = db.search_indexed_chunks(
+                query, owner_id, limit, document_id=document_id, document_ids=target_ids or None
+            )
         except TypeError:
-            hits = db.search_indexed_chunks(query, owner_id, limit)
+            try:
+                hits = db.search_indexed_chunks(query, owner_id, limit, document_id=document_id)
+            except TypeError:
+                hits = db.search_indexed_chunks(query, owner_id, limit)
         for hit in hits:
             if document_id and str(hit.get("document_id") or "") != str(document_id):
+                continue
+            if target_set and str(hit.get("document_id") or "") not in target_set:
                 continue
             chunk_id = hit["chunk_id"]
             previous = merged.get(chunk_id)
@@ -586,6 +616,7 @@ def get_adjacent_page_chunks(document_id, block_index, max_ordinals: int = 1) ->
         )
     except Exception:
         return []
+    from app.ingestion.chunk_metadata import normalize_hit_metadata
     out = []
     for cid, text, meta in zip(
         result.get("ids") or [], result.get("documents") or [], result.get("metadatas") or []
@@ -597,7 +628,7 @@ def get_adjacent_page_chunks(document_id, block_index, max_ordinals: int = 1) ->
             out.append({
                 "id": cid,
                 "text": str(text),
-                "metadata": m,
+                "metadata": normalize_hit_metadata(m, chunk_id=cid),
                 "similarity": 0.50,
                 "semantic_similarity": 0.50,
                 "lexical_similarity": 0.25,

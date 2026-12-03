@@ -252,3 +252,38 @@ def test_false_no_information_draft_can_recover_a_cited_extract_from_direct_evid
     assert _is_exact_passage_extract(recovery, [passage])
     assert not _is_exact_passage_extract(recovery.replace("vain", "proud"), [passage])
     assert _extractive_recovery_from_evidence(query, "The passage says the person is vain [1].", [passage]) is None
+
+
+def test_generic_editorial_marker_is_demoted():
+    query = "What wavelength does chlorophyll absorb?"
+    primary = ("Chlorophyll-a absorbs light primarily in the red and blue-violet "
+               "regions of the visible electromagnetic spectrum around 430 nm and 662 nm.")
+    note = ("Chlorophyll absorption values were compared across greenhouse trials. "
+            "[transcriber_note] Additional chlorophyll wavelengths are summarized below.")
+    ranked = rerank(query, [
+        _chunk(primary, filename="botany-lab-guide.pdf", page="Page 12", chunk_id="primary"),
+        _chunk(note, filename="botany-lab-guide.pdf", page="Page 90", chunk_id="note"),
+    ])
+    scores = {h["id"]: h for h in ranked}
+    assert scores["note"]["boilerplate"] is True
+    assert scores["primary"].get("boilerplate", False) is False
+    assert scores["primary"]["rerank_score"] > scores["note"]["rerank_score"]
+
+
+def test_named_document_year_disambiguation_supports_historical_editions():
+    from app.rag.chat import _named_documents_in_corpus
+
+    docs = [
+        {
+            "document_id": "d_1998",
+            "filename": "archive_file_a.pdf",
+            "source_metadata": {"document_aliases": {"aliases": ["hydrology survey", "hydrology survey 1998"], "upper_acronyms": [], "primary_years": ["1998"]}},
+        },
+        {
+            "document_id": "d_2024",
+            "filename": "archive_file_b.pdf",
+            "source_metadata": {"document_aliases": {"aliases": ["hydrology survey", "hydrology survey 2024"], "upper_acronyms": [], "primary_years": ["2024"]}},
+        },
+    ]
+    selected = _named_documents_in_corpus("What does the Hydrology Survey report 1998 say about aquifer recharge?", docs)
+    assert selected == ["d_1998"]

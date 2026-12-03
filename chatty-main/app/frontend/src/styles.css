@@ -1016,6 +1016,20 @@ button:disabled {
   margin-bottom: 10px;
 }
 
+.memory-cleared-notice {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 6px;
+  background: var(--color-good-bg);
+  border: 1px solid var(--color-good-border);
+  color: var(--color-good);
+  font-size: 12px;
+  font-weight: 500;
+  margin-bottom: 10px;
+}
+
 /* Markdown Rendering */
 .markdown-render p { margin: 0 0 12px; }
 .markdown-render h1, .markdown-render h2, .markdown-render h3 {

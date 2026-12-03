@@ -183,9 +183,8 @@ def test_onnx_embedder_offline_real_model_when_available():
 
 def test_legacy_gguf_artifact_is_unused_and_blocked():
     repo_root = Path(__file__).resolve().parents[1]
-    gguf_file = repo_root / "models" / "llm" / "qwen2.5-3b-instruct-q3_k_s.gguf"
-    if gguf_file.exists():
-        assert (repo_root / "models" / "llm" / "LEGACY_ARTIFACT.md").is_file()
+    assert list((repo_root / "models").rglob("*.gguf")) == []
+    assert (repo_root / "models" / "llm" / "LEGACY_ARTIFACT.md").is_file()
     # Ensure no production code under app/ references .gguf or llama_cpp execution unconditionally
     for py_file in (repo_root / "app").rglob("*.py"):
         content = py_file.read_text(encoding="utf-8", errors="ignore")

@@ -222,3 +222,67 @@ def test_remote_ollama_gpu_classification_and_context_diagnostics(monkeypatch):
     # 9. Verify generation options inject num_ctx=8192 explicitly
     opts = ollama.build_generation_options(base_url="http://192.168.1.90:11434")
     assert opts["num_ctx"] == 8192
+
+
+def test_ollama_target_switching_between_local_and_remote(monkeypatch, tmp_path):
+    import app.main as main_mod
+    from tests.test_persistence import configure_test_storage
+
+    configure_test_storage(monkeypatch, tmp_path)
+
+    s_local = Settings(
+        _env_file=None,
+        ollama_target="local",
+        ollama_local_host="http://127.0.0.1:11434",
+        ollama_remote_host="http://192.168.0.199:11434",
+    )
+    assert s_local.ollama_target == "local"
+    assert s_local.ollama_host == "http://127.0.0.1:11434"
+    assert s_local.require_remote_ollama is False
+
+    s_remote = Settings(
+        _env_file=None,
+        ollama_target="remote",
+        ollama_local_host="http://127.0.0.1:11434",
+        ollama_remote_host="192.168.0.199",
+    )
+    assert s_remote.ollama_target == "remote"
+    assert s_remote.ollama_host == "http://192.168.0.199:11434"
+    assert s_remote.require_remote_ollama is True
+
+    # Test live switch_ollama_target + .env persistence + API endpoint
+    fake_env = tmp_path / ".env"
+    fake_env.write_text(
+        "# Saved config\nOLLAMA_TARGET=remote\nOLLAMA_REMOTE_HOST=http://192.168.0.199:11434\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("app.core.config.ROOT", tmp_path)
+    monkeypatch.setattr(ollama.settings, "ollama_local_host", "http://127.0.0.1:11434")
+    monkeypatch.setattr(ollama.settings, "ollama_remote_host", "http://192.168.0.199:11434")
+    monkeypatch.setattr(ollama.settings, "ollama_target", "remote")
+    monkeypatch.setattr(ollama.settings, "ollama_host", "http://192.168.0.199:11434")
+    monkeypatch.setattr(ollama.settings, "ollama_base_url", "http://192.168.0.199:11434")
+    monkeypatch.setattr(ollama.settings, "require_remote_ollama", True)
+    monkeypatch.setattr(ollama, "status", lambda: {"available": True, "base_url": ollama.settings.ollama_host})
+    monkeypatch.setattr(main_mod, "status", lambda: {"available": True, "base_url": ollama.settings.ollama_host})
+    monkeypatch.setattr(main_mod, "startup_recovery", lambda: None)
+    monkeypatch.setattr(main_mod, "shutdown_queue", lambda: None)
+
+    with TestClient(main_mod.app) as client:
+        res_local = client.post("/admin/ollama-target", json={"target": "local", "persist": True})
+        assert res_local.status_code == 200
+        body_local = res_local.json()
+        assert body_local["target"] == "local"
+        assert body_local["base_url"] == "http://127.0.0.1:11434"
+        assert body_local["require_remote_ollama"] is False
+        assert "OLLAMA_TARGET=local" in fake_env.read_text(encoding="utf-8")
+
+        res_remote = client.post("/admin/ollama-target", json={"target": "remote", "persist": True})
+        assert res_remote.status_code == 200
+        body_remote = res_remote.json()
+        assert body_remote["target"] == "remote"
+        assert body_remote["base_url"] == "http://192.168.0.199:11434"
+        assert body_remote["require_remote_ollama"] is True
+        env_text = fake_env.read_text(encoding="utf-8")
+        assert "OLLAMA_TARGET=remote" in env_text
+        assert "OLLAMA_REMOTE_HOST=http://192.168.0.199:11434" in env_text

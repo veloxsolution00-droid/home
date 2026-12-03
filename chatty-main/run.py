@@ -30,11 +30,10 @@ import urllib.request
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 
-# FastAPI stays private. Streamlit communicates with it locally.
+# FastAPI backend serves REST API + built React SPA; Vite dev server is optional (--dev).
 BACKEND_HOST = "127.0.0.1"
 BACKEND_PORT = 8000
 
-UI_PORT = 8501
 DEV_UI_PORT = 5173
 STARTUP_TIMEOUT = 120
 
@@ -158,7 +157,7 @@ def stop_process(proc, name):
 def main():
 
     parser = argparse.ArgumentParser(
-        description="Start FastAPI and Streamlit together."
+        description="Start the FastAPI backend and React Web UI."
     )
 
     parser.add_argument(
@@ -174,12 +173,6 @@ def main():
     )
 
     parser.add_argument(
-        "--streamlit",
-        action="store_true",
-        help="Also launch the legacy Streamlit UI on port 8501."
-    )
-
-    parser.add_argument(
         "--no-browser",
         action="store_true",
         help="Do not open the browser automatically upon startup."
@@ -191,12 +184,26 @@ def main():
         help="Bind only to 127.0.0.1 loopback and disable LAN sharing."
     )
 
+    parser.add_argument(
+        "--ollama",
+        choices=["local", "remote"],
+        default=None,
+        help="Switch Ollama inference target ('local' for this PC or 'remote' for LAN GPU PC)."
+    )
+
     args = parser.parse_args()
 
     from app.core.config import settings, validate_ollama_runtime_config
+    if args.ollama:
+        from app.retrieval.ollama import switch_ollama_target
+        try:
+            switched = switch_ollama_target(args.ollama, persist_env=True)
+            print(f"\nSwitched Ollama target to '{switched['target']}' ({switched['base_url']}).")
+        except Exception as exc:
+            print(f"\nERROR: Failed to switch Ollama target to '{args.ollama}': {exc}")
+            return 1
     allow_lan = bool(getattr(settings, "allow_lan_access", False)) and not args.local_only
     bind_host = "0.0.0.0" if allow_lan else BACKEND_HOST
-    ui_host = "0.0.0.0" if allow_lan else "127.0.0.1"
 
     # Verify required project files.
     if not os.path.isfile(os.path.join(ROOT, "app/main.py")):
@@ -208,8 +215,6 @@ def main():
     ports_to_check = [BACKEND_PORT]
     if args.dev:
         ports_to_check.append(DEV_UI_PORT)
-    if args.streamlit:
-        ports_to_check.append(UI_PORT)
 
     for port in ports_to_check:
         if port_in_use(port):
@@ -219,18 +224,24 @@ def main():
             )
             return 1
 
+    target_desc = (
+        f"remote GPU Ollama ({settings.ollama_host})"
+        if bool(getattr(settings, "require_remote_ollama", True))
+        else f"local PC Ollama ({settings.ollama_host})"
+    )
     print(
-        "\nStarting on all LAN interfaces (0.0.0.0) so teammates can open the shared URL; "
-        "inference uses remote GPU OLLAMA_HOST."
+        f"\nStarting on all LAN interfaces (0.0.0.0) so teammates can open the shared URL; "
+        f"inference uses {target_desc}."
         if allow_lan
-        else "\nLocal UI access is loopback-only; inference uses remote GPU OLLAMA_HOST."
+        else f"\nLocal UI access is loopback-only; inference uses {target_desc}."
     )
 
     try:
         from app.retrieval.ollama import preflight_check
         validated_host = validate_ollama_runtime_config(settings)
         pf = preflight_check()
-        print(f"Remote GPU Ollama preflight OK: {validated_host or pf['base_url']} (models verified: {', '.join(pf['required_models'])})")
+        label = "Remote GPU Ollama" if bool(getattr(settings, "require_remote_ollama", True)) else "Local PC Ollama"
+        print(f"{label} preflight OK: {validated_host or pf['base_url']} (models verified: {', '.join(pf['required_models'])})")
     except Exception as exc:
         print(f"\nERROR: {exc}")
         return 1
@@ -250,37 +261,13 @@ def main():
     if args.reload:
         backend_cmd.append("--reload")
 
-    # Streamlit command.
-    ui_cmd = [
-        sys.executable,
-        "-m",
-        "streamlit",
-        "run",
-        "app/ui/streamlit_app.py",
-        "--server.address",
-        ui_host,
-        "--server.port",
-        str(UI_PORT),
-        "--server.headless",
-        "true",
-        "--browser.gatherUsageStats",
-        "false",
-    ]
-
     # Environment variables.
     env = dict(os.environ)
     env["PYTHONUNBUFFERED"] = "1"
     if args.local_only:
         env["ALLOW_LAN_ACCESS"] = "false"
 
-    # Streamlit's Python process communicates with FastAPI locally.
-    ui_env = dict(env)
-    ui_env["API_URL"] = (
-        f"http://{BACKEND_HOST}:{BACKEND_PORT}"
-    )
-
     backend = None
-    ui = None
     vite_proc = None
 
     try:
@@ -331,19 +318,6 @@ def main():
                 print("\nERROR: Vite dev server failed to start.")
                 return 1
 
-        # Start Streamlit if requested.
-        if args.streamlit:
-            print(f"\nStarting Streamlit on port {UI_PORT} ...")
-            ui = subprocess.Popen(
-                ui_cmd,
-                cwd=ROOT,
-                env=ui_env,
-            )
-            time.sleep(2)
-            if ui.poll() is not None:
-                print("\nERROR: Streamlit failed to start.")
-                return 1
-
         # Display access URLs.
         lan_ip = detect_lan_ip(validated_host or pf.get("base_url") or "") if allow_lan else None
         print("\n==========================================")
@@ -360,10 +334,6 @@ def main():
             if lan_ip:
                 print(f"Shareable LAN URL (Team):    http://{lan_ip}:{BACKEND_PORT}")
             print(f"API & Swagger Docs:          http://{BACKEND_HOST}:{BACKEND_PORT}/docs")
-        if args.streamlit:
-            print(f"Streamlit (fallback):        http://{BACKEND_HOST}:{UI_PORT}")
-            if lan_ip:
-                print(f"Shareable LAN (Streamlit):   http://{lan_ip}:{UI_PORT}")
         if not allow_lan:
             print("\nNetwork sharing is disabled; services listen only on loopback.")
         else:
@@ -388,9 +358,6 @@ def main():
             if vite_proc is not None and vite_proc.poll() is not None:
                 print("\nVite dev server stopped unexpectedly.")
                 return 1
-            if ui is not None and ui.poll() is not None:
-                print("\nStreamlit stopped unexpectedly.")
-                return 1
             time.sleep(1)
 
     except KeyboardInterrupt:
@@ -400,7 +367,6 @@ def main():
 
     finally:
         stop_process(vite_proc, "Vite Dev Server")
-        stop_process(ui, "Streamlit")
         stop_process(backend, "FastAPI")
 
         print("\nApplication stopped.")

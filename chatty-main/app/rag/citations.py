@@ -333,7 +333,7 @@ def realign_numeric_citations(answer: str, sources: list[dict], question: str = 
         return answer or ""
 
     from decimal import Decimal, InvalidOperation
-    from app.rag.answer_validator import _add_scaled_evidence_values
+    from app.rag.numeric_utils import _add_scaled_evidence_values
 
     def canonical(value):
         raw = str(value).replace(",", "").strip()
@@ -375,7 +375,7 @@ def realign_numeric_citations(answer: str, sources: list[dict], question: str = 
         ]
         valid_refs = [r for r in existing_refs if 1 <= r <= len(sources)]
 
-        from app.rag.answer_validator import strip_non_claim_numeric_labels
+        from app.rag.numeric_utils import strip_non_claim_numeric_labels
         claim = strip_non_claim_numeric_labels(sentence)
         sentence_numbers = re.findall(r"(?<![\w])[-+]?\d[\d,]*(?:\.\d+)?%?(?![\w])", claim)
 
@@ -537,7 +537,7 @@ def validate_citation_references(
     unknown_labels = sorted({name.strip() for name in filename_cites if name.strip().lower() not in known})
     # Bracketed text that is neither a numeric reference nor a known filename is
     # a phantom citation: small models sometimes copy editorial markers from the
-    # source (for example "[UVAstudstaff]") and present them as sources.
+    # source (for example "[editorial_note]") and present them as sources.
     phantom = []
     for match in _ANY_BRACKET.finditer(answer):
         content = match.group(1).strip()

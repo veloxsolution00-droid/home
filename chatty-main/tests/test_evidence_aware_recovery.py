@@ -51,6 +51,7 @@ def _setup(monkeypatch, chunks=None, verify=False):
     monkeypatch.setattr(chat, "search", lambda question, owner_id: list(chunks))
     monkeypatch.setattr(chat, "embed_query", lambda text: [0.0, 0.0])
     monkeypatch.setattr(chat.settings, "verify_answers", verify)
+    monkeypatch.setattr(chat.settings, "llm_query_understanding_enabled", False)
     state = {"calls": [], "verdicts": [], "drafts": None, "fail_at": None, "fail_exc": None}
 
     def fake_generate(prompt, **kwargs):

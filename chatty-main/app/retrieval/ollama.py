@@ -183,6 +183,11 @@ def _model_names(base_url: str | None = None):
         response.raise_for_status()
         return [item.get("name", "") for item in response.json().get("models", [])]
     except requests.RequestException as exc:
+        if validate_loopback_url(url):
+            raise OllamaUnavailableError(
+                f"Cannot connect to local PC Ollama at {url}. "
+                f"Start Ollama on this PC (open the Ollama app or run `ollama serve`). Original error: {exc}"
+            ) from exc
         raise OllamaUnavailableError(
             f"Cannot connect to remote Ollama GPU server at {url}. "
             "Check your friend's Wi-Fi IP in OLLAMA_HOST (.env), confirm Ollama is listening on 0.0.0.0:11434, "
@@ -355,7 +360,8 @@ def build_generation_options(num_predict=None, model_context_tokens=None, base_u
         "stop": stop_sequences,
     }
     if base_url and validate_loopback_url(base_url):
-        options["num_thread"] = max(1, min(int(getattr(settings, "llm_threads", 2) or 2), 2))
+        cpu_cap = max(2, int(os.cpu_count() or 4))
+        options["num_thread"] = max(1, min(int(getattr(settings, "llm_threads", 3) or 3), cpu_cap))
     if cap:
         options["num_predict"] = max(1, int(cap))
     return options
@@ -637,6 +643,143 @@ def status():
             "embedding_model_available": False,
             "error": str(exc),
         }
+
+
+def _upsert_env_keys(env_path, updates: dict[str, str]) -> None:
+    """Update or append KEY=VALUE entries in an env file while keeping comments intact."""
+    from pathlib import Path
+    target_path = Path(env_path)
+    lines = target_path.read_text(encoding="utf-8").splitlines() if target_path.exists() else []
+    remaining = dict(updates)
+    new_lines = []
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in line:
+            new_lines.append(line)
+            continue
+        key = line.split("=", 1)[0].strip()
+        if key in remaining:
+            new_lines.append(f"{key}={remaining.pop(key)}")
+        else:
+            new_lines.append(line)
+    for key, val in remaining.items():
+        new_lines.append(f"{key}={val}")
+    target_path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+
+
+def get_ollama_target_info() -> dict:
+    """Return active Ollama target mode ('local' vs 'remote') and saved endpoints."""
+    base_url = _safe_endpoint(str(getattr(settings, "ollama_host", "") or getattr(settings, "ollama_base_url", "")))
+    raw_target = str(getattr(settings, "ollama_target", "") or "").strip().lower()
+    if raw_target not in ("local", "remote"):
+        inferred_local = bool(not getattr(settings, "require_remote_ollama", True) and validate_loopback_url(base_url))
+        raw_target = "local" if inferred_local else "remote"
+    return {
+        "target": raw_target,
+        "base_url": base_url,
+        "require_remote_ollama": bool(getattr(settings, "require_remote_ollama", True)),
+        "local_host": normalize_ollama_url(str(getattr(settings, "ollama_local_host", "") or "http://127.0.0.1:11434")),
+        "remote_host": normalize_ollama_url(str(getattr(settings, "ollama_remote_host", "") or "")),
+        "generation_model": settings.generation_model,
+    }
+
+
+import threading
+
+_TARGET_SWITCH_LOCK = threading.Lock()
+
+
+def switch_ollama_target(
+    target: str,
+    *,
+    remote_host: str | None = None,
+    local_host: str | None = None,
+    persist_env: bool = True,
+    env_path=None,
+) -> dict:
+    """Switch active Ollama endpoint between 'local' (own PC) and 'remote' (LAN GPU PC)."""
+    with _TARGET_SWITCH_LOCK:
+        return _switch_ollama_target_locked(
+            target,
+            remote_host=remote_host,
+            local_host=local_host,
+            persist_env=persist_env,
+            env_path=env_path,
+        )
+
+
+def _switch_ollama_target_locked(
+    target: str,
+    *,
+    remote_host: str | None = None,
+    local_host: str | None = None,
+    persist_env: bool = True,
+    env_path=None,
+) -> dict:
+    from app.core.config import ROOT, validate_remote_ollama_url
+    mode = str(target or "").strip().lower()
+    if mode not in ("local", "remote"):
+        raise ValueError(f"Unsupported Ollama target {target!r}. Expected 'local' or 'remote'.")
+
+    saved_local = normalize_ollama_url(
+        str(local_host or getattr(settings, "ollama_local_host", "") or "http://127.0.0.1:11434")
+    )
+    saved_remote = normalize_ollama_url(
+        str(remote_host or getattr(settings, "ollama_remote_host", "") or "")
+    )
+    if not saved_remote and mode == "remote":
+        cur_host = normalize_ollama_url(str(getattr(settings, "ollama_host", "") or ""))
+        if cur_host and validate_remote_ollama_url(cur_host):
+            saved_remote = cur_host
+
+    if mode == "local":
+        if not validate_ollama_url(saved_local, allow_loopback=True):
+            raise ValueError(f"Invalid local Ollama host {saved_local!r}.")
+        active_url = saved_local.rstrip("/")
+        require_remote = False
+    else:
+        class _RemoteCheck:
+            llm_backend = getattr(settings, "llm_backend", "ollama")
+            require_remote_ollama = True
+            ollama_host = saved_remote
+            ollama_base_url = saved_remote
+
+        try:
+            active_url = validate_ollama_runtime_config(_RemoteCheck, env_host="")
+        except ValueError as exc:
+            raise OllamaUnavailableError(str(exc)) from exc
+        saved_remote = active_url
+        require_remote = True
+
+    settings.ollama_target = mode
+    settings.ollama_local_host = saved_local.rstrip("/")
+    settings.ollama_remote_host = saved_remote.rstrip("/") if saved_remote else ""
+    settings.require_remote_ollama = require_remote
+    settings.ollama_host = active_url
+    settings.ollama_base_url = active_url
+
+    if "OLLAMA_HOST" in os.environ:
+        os.environ["OLLAMA_HOST"] = active_url
+    if "OLLAMA_TARGET" in os.environ:
+        os.environ["OLLAMA_TARGET"] = mode
+    if "REQUIRE_REMOTE_OLLAMA" in os.environ:
+        os.environ["REQUIRE_REMOTE_OLLAMA"] = "true" if require_remote else "false"
+
+    if persist_env:
+        target_env = env_path or (ROOT / ".env")
+        updates = {
+            "OLLAMA_TARGET": mode,
+            "OLLAMA_LOCAL_HOST": settings.ollama_local_host,
+            "REQUIRE_REMOTE_OLLAMA": "true" if require_remote else "false",
+            "OLLAMA_HOST": active_url,
+        }
+        if settings.ollama_remote_host:
+            updates["OLLAMA_REMOTE_HOST"] = settings.ollama_remote_host
+        _upsert_env_keys(target_env, updates)
+
+    info = get_ollama_target_info()
+    info["status"] = status()
+    return info
 
 
 def _request_model(model, endpoint, payload, timeout):

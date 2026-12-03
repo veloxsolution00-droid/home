@@ -38,7 +38,7 @@ if ($tesseract) {
 Write-Host "`n[Python dependencies]"
 $python = Join-Path $RepoRoot ".venv\Scripts\python.exe"
 if (Test-Path $python) {
-    & $python -c "import fastapi, streamlit, chromadb, fitz, docx, pptx, openpyxl, PIL, pytesseract; print('Required Python imports: OK')"
+    & $python -c "import fastapi, chromadb, fitz, docx, pptx, openpyxl, PIL, pytesseract, onnxruntime, tokenizers; print('Required Python imports: OK')"
 } else {
     Write-Warning "Virtual environment missing. Create .venv and install requirements.txt."
 }

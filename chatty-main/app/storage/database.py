@@ -305,6 +305,18 @@ def remove_document_record(document_id):
     with transaction() as conn:
         conn.execute("DELETE FROM documents WHERE document_id=?", (document_id,))
 
+def mark_documents_reconciled(document_ids, reconciled_at=None):
+    """Batch-stamp last_reconciled_at for reconciled documents in one transaction."""
+    ids = [str(did) for did in (document_ids or []) if did]
+    if not ids:
+        return
+    stamp = reconciled_at or datetime.now(timezone.utc).isoformat()
+    with transaction() as conn:
+        conn.executemany(
+            "UPDATE documents SET last_reconciled_at=? WHERE document_id=?",
+            [(stamp, did) for did in ids],
+        )
+
 def log_recovery_event(severity, event_type, details, document_id=None):
     from datetime import datetime, timezone
     with transaction() as conn:
@@ -718,15 +730,23 @@ def remove_indexed_chunks(document_id):
             raise
 
 
-def search_indexed_chunks(query, owner_id="local", limit=20, document_id=None):
+def search_indexed_chunks(query, owner_id="local", limit=20, document_id=None, document_ids=None):
     """Return exact keyword matches without loading all document text into RAM."""
     if not query:
         return []
     where = "chunk_search MATCH ? AND s.owner_id=?"
     params = [query, owner_id]
+    doc_list = [str(d) for d in (document_ids or []) if d]
     if document_id:
         where += " AND s.document_id=?"
         params.append(str(document_id))
+    elif len(doc_list) == 1:
+        where += " AND s.document_id=?"
+        params.append(doc_list[0])
+    elif len(doc_list) > 1:
+        placeholders = ",".join("?" for _ in doc_list)
+        where += f" AND s.document_id IN ({placeholders})"
+        params.extend(doc_list)
     params.append(limit)
     sql = (
         "SELECT s.chunk_id,s.document_id,s.filename,s.source_location,s.text,"
@@ -1023,7 +1043,7 @@ def db_cache_put(
     payload: dict,
     owner_id: str = "local",
     scope_fingerprint: str = "",
-    ttl_seconds: int = 604800,
+    ttl_seconds: int = 345600,
 ) -> None:
     """Store or update a cache entry in persistent SQLite storage."""
     import json, uuid
@@ -1093,6 +1113,41 @@ def db_cache_clear(cache_type: str | None = None) -> int:
                 else:
                     cursor = conn.execute("DELETE FROM cache_entries")
                 return cursor.rowcount
+            except sqlite3.OperationalError as exc:
+                if "no such table: cache_entries" in str(exc).lower():
+                    _ensure_cache_table(conn)
+                    return 0
+                raise
+    except Exception:
+        return 0
+
+
+def db_cache_purge_expired(
+    owner_id: str | None = None,
+    max_age_seconds: int | None = None,
+) -> int:
+    """Delete expired cache entries (or entries older than max_age_seconds) from SQLite."""
+    now = time.time()
+    conditions = ["expires_at <= ?"]
+    params: list = [now]
+    if max_age_seconds is not None and int(max_age_seconds) > 0:
+        cutoff_iso = datetime.fromtimestamp(
+            now - int(max_age_seconds), tz=timezone.utc
+        ).isoformat()
+        conditions.append("created_at <= ?")
+        params.append(cutoff_iso)
+    where_clause = f"({' OR '.join(conditions)})"
+    if owner_id:
+        where_clause = f"owner_id=? AND {where_clause}"
+        params = [owner_id, *params]
+    try:
+        with transaction() as conn:
+            try:
+                cursor = conn.execute(
+                    f"DELETE FROM cache_entries WHERE {where_clause}",
+                    params,
+                )
+                return max(0, int(cursor.rowcount or 0))
             except sqlite3.OperationalError as exc:
                 if "no such table: cache_entries" in str(exc).lower():
                     _ensure_cache_table(conn)

@@ -181,51 +181,127 @@ def test_four_answerability_outcomes_and_api_serialization(monkeypatch, tmp_path
 
 
 def test_20_category_benchmark_coverage_and_metrics():
-    repo_root = Path(__file__).resolve().parents[1]
-    ds_path = repo_root / "evaluation" / "benchmark_100" / "benchmark_dataset.jsonl"
-    dataset = [json.loads(line) for line in ds_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    from app.evaluation.answer_metrics import (
+        abstention_accuracy,
+        answer_coverage,
+        citation_precision_and_coverage,
+        citation_validity,
+        exact_numerical_accuracy,
+        unsupported_claim_rate,
+    )
+    from app.evaluation.retrieval_metrics import (
+        hit_rate_at_k,
+        ndcg_at_k,
+        precision_at_k,
+        recall_at_k,
+        reciprocal_rank,
+    )
+
+    # Document-agnostic synthetic dataset covering all 20 taxonomy categories and answerability states
+    dataset = [
+        {"test_id": f"UNI-{i:03d}", "categories": [cat], "question": f"Universal query for {cat}", "answerability": "answered"}
+        for i, cat in enumerate(QUESTION_CATEGORIES, 1)
+    ]
+    dataset.extend([
+        {"test_id": "UNI-UNANS-1", "categories": ["negative_ambiguous_unanswerable"], "question": "What missing record is in doc_alpha.pdf?", "answerability": "unanswerable"},
+        {"test_id": "UNI-UNANS-2", "categories": ["negative_ambiguous_unanswerable"], "question": "What undisclosed value is in doc_beta.pdf?", "answerability": "unanswerable"},
+        {"test_id": "UNI-UNANS-3", "categories": ["negative_ambiguous_unanswerable"], "question": "Who authored the absent appendix?", "answerability": "unanswerable"},
+        {"test_id": "UNI-UNANS-4", "categories": ["negative_ambiguous_unanswerable"], "question": "What off-topic metric appears?", "answerability": "unanswerable"},
+        {"test_id": "UNI-UNANS-5", "categories": ["negative_ambiguous_unanswerable"], "question": "What undisclosed date is missing from doc_gamma.pdf?", "answerability": "unanswerable"},
+        {"test_id": "UNI-AMB-1", "categories": ["negative_ambiguous_unanswerable"], "question": "Compare the two uploaded reports.", "answerability": "ambiguous"},
+        {"test_id": "UNI-AMB-2", "categories": ["negative_ambiguous_unanswerable"], "question": "Explain the section.", "answerability": "ambiguous"},
+        {"test_id": "UNI-PART-1", "categories": ["multi_hop_reasoning"], "question": "Summarize revenue and undisclosed margin.", "answerability": "partially_answered"},
+    ])
     assert len(QUESTION_CATEGORIES) == 20
-    cov = compute_taxonomy_coverage(dataset, [])
+
+    sample_results = [
+        {"test_id": "UNI-001", "expected_answerability": "answered", "actual_answerability": "answered", "accuracy_passed": True},
+        {"test_id": "UNI-PART-1", "expected_answerability": "partially_answered", "actual_answerability": "partially_answered", "accuracy_passed": True},
+    ]
+    cov = compute_taxonomy_coverage(dataset, sample_results)
     assert cov["covered_category_count"] == 20
     assert cov["missing_categories"] == []
     assert cov["unanswerable_test_coverage"]["dataset"] >= 5
     assert cov["ambiguous_test_coverage"]["dataset"] >= 2
     assert cov["partial_answer_test_coverage"]["dataset"] >= 1
 
-    # Verify multi-label overlap works cleanly
+    # Verify multi-label inference works cleanly on arbitrary documents
     assert "comparison" in infer_item_categories({"question": "Compare revenue across Page 2 and Page 5.", "expected_source_page": ["Page 2", "Page 5"], "expected_outcome": "ANSWER"})
     assert "cross_section_cross_page" in infer_item_categories({"question": "Compare revenue across Page 2 and Page 5.", "expected_source_page": ["Page 2", "Page 5"], "expected_outcome": "ANSWER"})
 
-    # Verify compute_summary calculates Recall@1, component latencies, and partial_answer_accuracy cleanly
-    sys.path.insert(0, str(repo_root / "evaluation" / "benchmark_100"))
-    import run_benchmark as rb
-    sample_results = [
-        {
-            "test_id": "BM-001", "category": "direct_factual", "categories": ["simple_factual", "direct_lookup"],
-            "expected_outcome": "ANSWER", "expected_answerability": "answered", "actual_answerability": "answered",
-            "abstained": False, "accuracy_passed": True, "partial_correct": False,
-            "partial_answer_passed": None, "ambiguity_passed": None,
-            "fact_recall": 1.0, "claim_precision": 1.0, "claims_total": 1, "claims_supported": 1, "claims_cited": 1,
-            "hallucinated": False, "citation_accurate": True, "citation_complete": True, "doc_accurate": True, "page_accurate": True,
-            "retrieval_metrics": {"precision_at_1": 1.0, "precision_at_3": 0.5, "precision_at_5": 0.4, "doc_precision_at_1": 1.0, "doc_precision_at_3": 1.0, "doc_precision_at_5": 1.0, "chunk_hit_at_1": 1.0, "chunk_hit_at_3": 1.0, "chunk_hit_at_5": 1.0, "recall_at_1": 0.5, "recall_at_5": 1.0, "recall_at_10": 1.0, "recall_at_20": 1.0, "mrr": 1.0, "relevant_doc_retrieved": True, "relevant_chunk_retrieved": True, "context_relevance": 1.0},
-            "timings": {"total_seconds": 1.2, "embedding_seconds": 0.05, "lexical_retrieval_seconds": 0.02, "vector_retrieval_seconds": 0.03, "fusion_seconds": 0.01, "reranking_seconds": 0.04, "selection_seconds": 0.01, "retrieval_seconds": 0.16, "generation_seconds": 1.0, "verification_seconds": 0.0},
-            "llm_generations": 1, "cpu_percent": 15.0, "memory_mb": 210.0, "system_memory_used_mb": 4200.0, "error": None, "status": "success",
-        },
-        {
-            "test_id": "BM-104", "category": "partially_answered", "categories": ["simple_factual"],
-            "expected_outcome": "PARTIAL", "expected_answerability": "partially_answered", "actual_answerability": "partially_answered",
-            "abstained": False, "accuracy_passed": True, "partial_correct": False,
-            "partial_answer_passed": True, "ambiguity_passed": None,
-            "fact_recall": 1.0, "claim_precision": 1.0, "claims_total": 1, "claims_supported": 1, "claims_cited": 1,
-            "hallucinated": False, "citation_accurate": True, "citation_complete": True, "doc_accurate": True, "page_accurate": True,
-            "retrieval_metrics": {"precision_at_1": 1.0, "precision_at_3": 1.0, "precision_at_5": 1.0, "doc_precision_at_1": 1.0, "doc_precision_at_3": 1.0, "doc_precision_at_5": 1.0, "chunk_hit_at_1": 1.0, "chunk_hit_at_3": 1.0, "chunk_hit_at_5": 1.0, "recall_at_1": 1.0, "recall_at_5": 1.0, "recall_at_10": 1.0, "recall_at_20": 1.0, "mrr": 1.0, "relevant_doc_retrieved": True, "relevant_chunk_retrieved": True, "context_relevance": 1.0},
-            "timings": {"total_seconds": 0.8, "embedding_seconds": 0.03, "lexical_retrieval_seconds": 0.01, "vector_retrieval_seconds": 0.02, "fusion_seconds": 0.01, "reranking_seconds": 0.03, "selection_seconds": 0.01, "retrieval_seconds": 0.11, "generation_seconds": 0.65, "verification_seconds": 0.0},
-            "llm_generations": 1, "cpu_percent": 10.0, "memory_mb": 212.0, "system_memory_used_mb": 4205.0, "error": None, "status": "success",
-        },
+    # Verify core modular retrieval & answer metrics
+    retrieved = ["docA:0", "docB:1", "docA:2"]
+    relevant = {"docA:0", "docA:5"}
+    assert recall_at_k(retrieved, relevant, 3) == 0.5
+    assert precision_at_k(retrieved, relevant, 2) == 0.5
+    assert hit_rate_at_k(retrieved, relevant, 1) == 1.0
+    assert reciprocal_rank(retrieved, relevant) == 1.0
+    assert ndcg_at_k(retrieved, relevant, 3) > 0.5
+
+    assert answer_coverage(2, 2) == 1.0
+    assert citation_validity(2, 2) == 1.0
+    assert abstention_accuracy(4, 4) == 1.0
+    assert exact_numerical_accuracy([53.57, 50.74], [53.57, 50.74]) == 1.0
+    cp = citation_precision_and_coverage(["docA:0"], {"docA:0", "docA:2"})
+    assert cp["precision"] == 1.0 and cp["coverage"] == 0.5
+    assert unsupported_claim_rate([{"status": "supported"}, {"status": "unsupported"}]) == 0.5
+
+
+def test_single_word_and_unclear_queries_ask_clarification_except_general_chat(monkeypatch):
+    from tests.test_evidence_aware_recovery import _setup
+    from app.rag.ambiguity import AMBIGUOUS, detect_unclear_query
+
+    docs = [
+        {"document_id": "d1", "filename": "alpha_report.pdf", "processing_status": "indexed", "indexing_status": "complete"},
+        {"document_id": "d2", "filename": "beta_manual.pdf", "processing_status": "indexed", "indexing_status": "complete"},
     ]
-    summary = rb.compute_summary(sample_results, [], 0.5, "unit", dataset=sample_results)
-    assert summary["retrieval_quality"]["recall_at_1_pct"] == 75.0
-    assert summary["retrieval_quality"]["chunk_hit_at_1_pct"] == 100.0
-    assert summary["answer_quality"]["partial_answer_accuracy_pct"] == 100.0
-    assert "embedding_latency_s" in summary["performance"]["component_latencies"]
-    assert "reranking_latency_s" in summary["performance"]["component_latencies"]
+    vocab = ["revenue", "aquifer", "margin", "report", "protocol"]
+
+    # Explicit document modes ("selected", "collection", "compare") + "auto": ask for context/clarity
+    u_topic = detect_unclear_query("revenue", documents=docs, selected_document_ids=["d1"], vocabulary=vocab, scope_mode="selected")
+    assert u_topic is not None and "alpha_report.pdf" in u_topic["clarification_question"]
+
+    u_hello_selected = detect_unclear_query("hello", documents=docs, selected_document_ids=["d1"], vocabulary=vocab, scope_mode="selected")
+    assert u_hello_selected is not None
+
+    u_typo = detect_unclear_query("aquifr", documents=docs, vocabulary=vocab, scope_mode="collection")
+    assert u_typo is not None and "aquifer" in u_typo["clarification_question"]
+
+    u_doc = detect_unclear_query("alpha", documents=docs, named_document_ids=["d1"], vocabulary=vocab, scope_mode="auto")
+    assert u_doc is not None and "alpha_report.pdf" in u_doc["clarification_question"]
+
+    for q in ("???", "asdfgh", "asdf qwer zxcv", "tell me about", "why"):
+        res = detect_unclear_query(q, documents=docs, vocabulary=vocab, scope_mode="collection")
+        assert res is not None and res["clarification_question"]
+
+    # General chat mode: never intercepts single-word or freeform queries
+    for q in ("revenue", "hello", "asdfgh", "???", "tell me about"):
+        assert detect_unclear_query(q, documents=docs, vocabulary=vocab, scope_mode="general") is None
+
+    # Casual greetings & arithmetic allowed in auto mode
+    assert detect_unclear_query("hello", documents=docs, vocabulary=vocab, scope_mode="auto") is None
+    assert detect_unclear_query("2+2", documents=docs, vocabulary=vocab, scope_mode="selected") is None
+
+    # End-to-end chat.answer(): selected/collection clarify while general passes to LLM
+    c_mod, _ = _setup(monkeypatch, chunks=[
+        {"id": "c1", "text": "Aquifer recharge increased by 12%.", "metadata": {"document_id": "d1", "filename": "alpha_report.pdf", "source_location": "Page 1"}, "similarity": 0.72},
+    ])
+    monkeypatch.setattr(c_mod, "list_docs", lambda owner_id="local": docs)
+    monkeypatch.setattr(c_mod, "indexed_vocabulary", lambda: vocab)
+    monkeypatch.setattr(c_mod, "generate", lambda prompt, **kw: "General reply for freeform chat.")
+
+    r_sel = c_mod.answer("revenue", scope_mode="selected", document_ids=["d1"], owner_id="local")
+    assert r_sel["status"] == AMBIGUOUS
+    assert r_sel["answerability"] == AMBIGUOUS
+    assert "alpha_report.pdf" in r_sel["clarification_question"]
+
+    r_cmp = c_mod.answer("asdf qwer", scope_mode="compare", document_ids=["d1", "d2"], owner_id="local")
+    assert r_cmp["status"] == AMBIGUOUS and r_cmp["clarification_question"]
+
+    r_col = c_mod.answer("???", scope_mode="collection", owner_id="local")
+    assert r_col["status"] == AMBIGUOUS and r_col["clarification_question"]
+
+    r_gen = c_mod.answer("revenue", scope_mode="general", owner_id="local")
+    assert r_gen["status"] == "success"
+    assert r_gen["source_mode"] == "general_knowledge"
+    assert "General reply" in r_gen["answer"]

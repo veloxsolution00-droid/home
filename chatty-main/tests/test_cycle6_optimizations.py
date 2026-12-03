@@ -114,13 +114,28 @@ def test_sufficiency_transition_premise_ignores_unrelated_document_year():
 
 def test_validate_numeric_claims_accepts_two_decimal_million_conversion():
     from app.rag.answer_validator import validate_numeric_claims
-    from evaluation.benchmark_100.run_benchmark import _claim_supported_by_cited_sources
+    from app.rag.verification import enforce_claim_grounding
 
     evidence = [{"text": "Research and development increased from $50,736 in 2023 to $53,566 in 2024 (in thousands)."}]
     claim = "Research and development was $53.57 million in 2024 compared to $50.74 million in 2023 [1]."
-    assert validate_numeric_claims(claim, evidence, question="Compare R&D across 2023 and 2024.")["valid"] is True
-    ok, reason = _claim_supported_by_cited_sources(claim, evidence, "Compare R&D across 2023 and 2024.")
-    assert ok is True, reason
+    val = validate_numeric_claims(claim, evidence, question="Compare R&D across 2023 and 2024.")
+    assert val["valid"] is True, val
+
+    # Grounding filter also accepts any arbitrary document/passage once numeric claims match
+    grounding = enforce_claim_grounding(
+        "Compare R&D across 2023 and 2024.",
+        "[1] doc.pdf (Page 1):\n" + evidence[0]["text"],
+        claim,
+        sources=[{"rank": 1, "filename": "doc.pdf", "source_location": "Page 1", "supporting_text": evidence[0]["text"]}],
+        numeric_validation=val,
+    )
+    assert grounding["all_rejected"] is False
+    assert grounding["filtered"] is False
+
+    # And strictly rejects ungrounded numeric hallucinations regardless of document
+    bad_claim = "Research and development was $99.99 million in 2024 [1]."
+    bad_val = validate_numeric_claims(bad_claim, evidence, question="Compare R&D across 2023 and 2024.")
+    assert bad_val["valid"] is False
 
 
 def test_extract_pdf_page_table_rows_reconstructs_horizontal_rows():

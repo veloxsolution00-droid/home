@@ -11,9 +11,14 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 from app.core.config import settings, is_allowed_request_host
 from app.storage import database as db
-from app.retrieval.ollama import status, OllamaUnavailableError
+from app.retrieval.ollama import (
+    status,
+    OllamaUnavailableError,
+    get_ollama_target_info,
+    switch_ollama_target,
+)
 from app.retrieval.store import collection, backfill_owner_metadata, backfill_text_search
-from app.services.documents import (list_docs, remove, reconcile, remove_document_record, remove_indexed_chunks,
+from app.services.documents import (list_docs, remove, reconcile, remove_document_record,
     cancel_job, delete_ingestion_job, recover_deleting_jobs, JobNotFoundError, JobConflictError, JobDeletionError)
 from app.ingestion.extractor import SUPPORTED
 from app.core.security import sanitize_filename, validate_file_content
@@ -65,22 +70,47 @@ def _validate_startup_generation_config() -> str | None:
 
 
 def _warm_models():
-    """Verify and warm the configured remote Ollama generation (and optional embedding) model."""
+    """Verify and warm configured Ollama and local ONNX embedding/reranker models."""
     from app.retrieval.ollama import preflight_check, generate, embed
     _validate_startup_generation_config()
+
+    emb_backend = str(getattr(settings, "embedding_backend", "onnx") or "").strip().lower()
+    if emb_backend == "onnx":
+        emb_dir = str(getattr(settings, "embedding_model_path", "") or "").strip()
+        if emb_dir and Path(emb_dir).exists():
+            try:
+                from app.retrieval.onnx_embedder import embed_texts
+                embed_texts(["warmup"], model_dir=emb_dir, batch_size=1)
+                logger.info("ONNX embedder pre-warmed offline: %s", emb_dir)
+            except Exception:
+                logger.warning("ONNX embedder warm-up skipped", exc_info=True)
+
+    rerank_backend = str(getattr(settings, "reranker_backend", "onnx") or "").strip().lower()
+    if rerank_backend == "onnx":
+        rerank_dir = str(getattr(settings, "reranker_model_path", "") or "").strip()
+        if rerank_dir and Path(rerank_dir).exists():
+            try:
+                from app.retrieval.onnx_reranker import score_pairs
+                score_pairs("warmup", ["warmup passage"], model_dir=rerank_dir, batch_size=1)
+                logger.info("ONNX BGE reranker pre-warmed offline: %s", rerank_dir)
+            except Exception:
+                logger.warning("ONNX BGE reranker warm-up skipped", exc_info=True)
+
     try:
         pf = preflight_check()
         generate("Reply with one word: ready", num_predict=4)
-        if str(getattr(settings, "embedding_backend", "onnx") or "").strip().lower() == "ollama":
+        if emb_backend == "ollama":
             embed(["warmup"])
+        label = "Remote GPU Ollama" if bool(getattr(settings, "require_remote_ollama", True)) else "Local PC Ollama"
         logger.info(
-            "Remote GPU Ollama model warmed: endpoint=%s model=%s gpu_status=%s",
+            "%s model warmed: endpoint=%s model=%s gpu_status=%s",
+            label,
             pf.get("base_url") or settings.ollama_host,
             settings.generation_model,
             pf.get("gpu_status", "unknown"),
         )
     except Exception:
-        logger.warning("Remote Ollama warm-up deferred (network unreachable or model busy)", exc_info=True)
+        logger.warning("Ollama warm-up deferred (network unreachable, service stopped, or model busy)", exc_info=True)
 
 
 def startup_recovery():
@@ -159,7 +189,7 @@ app.add_middleware(
     ) if getattr(settings, "allow_lan_access", False) else None,
     allow_credentials=True,
     allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
-    allow_headers=["Content-Type", "Accept", "Authorization"],
+    allow_headers=["Content-Type", "Accept", "Authorization", "X-API-Key"],
 )
 
 _RATE_LOCK = threading.Lock()
@@ -194,6 +224,10 @@ async def security_auth_and_rate_limit_middleware(request: Request, call_next):
         now_ts = time.monotonic()
         cutoff = now_ts - 60.0
         with _RATE_LOCK:
+            if len(_RATE_BUCKETS) > 1024:
+                stale_ips = [k for k, q in _RATE_BUCKETS.items() if not q or q[-1] < cutoff]
+                for k in stale_ips:
+                    del _RATE_BUCKETS[k]
             bucket = _RATE_BUCKETS[client_ip]
             while bucket and bucket[0] < cutoff:
                 bucket.popleft()
@@ -547,8 +581,8 @@ def delete_document(document_id: str):
         raise HTTPException(500, "Deletion incomplete and recorded for recovery. Check server logs.") from e
 
 @app.post("/admin/reconcile")
-def admin_reconcile():
-    try: return {"events": reconcile()}
+def admin_reconcile(purge_orphans: bool = False):
+    try: return {"events": reconcile(purge_orphans=purge_orphans)}
     except Exception:
         logger.exception("Manual reconciliation failed")
         raise HTTPException(500, "Reconciliation failed due to an internal error.")
@@ -556,6 +590,33 @@ def admin_reconcile():
 @app.get("/admin/recovery-events")
 def get_recovery_events():
     return {"events": db.recovery_events()}
+
+
+class OllamaTargetRequest(BaseModel):
+    target: Literal["local", "remote"]
+    remote_host: str | None = None
+    local_host: str | None = None
+    persist: bool = True
+
+
+@app.get("/admin/ollama-target")
+def get_ollama_target():
+    info = get_ollama_target_info()
+    info["status"] = status()
+    return info
+
+
+@app.post("/admin/ollama-target")
+def set_ollama_target(req: OllamaTargetRequest):
+    try:
+        return switch_ollama_target(
+            req.target,
+            remote_host=req.remote_host,
+            local_host=req.local_host,
+            persist_env=req.persist,
+        )
+    except (ValueError, OllamaUnavailableError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 @app.get("/chat/sessions")
 def list_chat_sessions(scope_fingerprint: str | None = None):
@@ -637,6 +698,8 @@ def chat(req: ChatRequest):
                     "confidence": result.get("confidence"),
                     "response_mode": result.get("response_mode"),
                     "response_seconds": result.get("response_seconds"),
+                    "memory_cleared": bool(result.get("memory_cleared")),
+                    "memory_notice": result.get("memory_notice"),
                     "scope_fingerprint": fingerprint,
                 },
             ]

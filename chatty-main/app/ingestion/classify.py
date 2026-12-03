@@ -60,7 +60,7 @@ _MANUAL_PATTERNS = (
     r"\bstep\s+1\b", r"\bstep\s+2\b", r"\bprocedure\b", r"\bsetup\b",
 )
 
-# Classification is strictly content- and layout-based; filenames are never used as signals.
+# Classification is content- and layout-based for prose/PDF/Word formats, with filename extension used only for spreadsheet formats (.xlsx/.xlsm/.ods/.csv).
 
 _SENTENCE_SPLIT = re.compile(r"[.!?]+")
 

@@ -345,9 +345,16 @@ export default function App() {
       const assistantContent = isAmbiguous
         ? (result.clarification_question || result.answer || 'Could you please clarify your question?')
         : (result.answer || 'No answer returned.')
+      const memoryCleared = Boolean(result.memory_cleared)
+      const memoryNotice = result.memory_notice || (memoryCleared ? 'The previous memory has been cleared.' : null)
+      if (memoryCleared && memoryNotice) {
+        notify('info', memoryNotice)
+      }
       const assistantMessage = {
         role: 'assistant',
         content: assistantContent,
+        memory_cleared: memoryCleared,
+        memory_notice: memoryNotice,
         data: result,
       }
       setSessionMessages(prev => ({

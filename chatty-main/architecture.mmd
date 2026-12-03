@@ -9,33 +9,31 @@ flowchart TD
     classDef generation fill:#be185d,stroke:#831843,stroke-width:2px,color:#ffffff;
     classDef verify fill:#6d28d9,stroke:#4c1d95,stroke-width:2px,color:#ffffff;
 
-    subgraph PackagingLifecycle ["Launcher & Process Orchestration (packaging/windows/launcher.py)"]
-        Launcher["Windows Launcher / Setup.exe"]:::launcher
-        PortDetect{"Port Conflict Resolver"}:::launcher
-        LlamaDedicated["Embedded llama-server.exe (:11435)<br/>CPU flags: -c 4096 -t 4 -tb 4 -b 512 -ub 256 --prio 2"]:::launcher
-        OllamaDefault["Existing Ollama (:11434)"]:::launcher
-        FastAPISpawn["FastAPI Server (:8000)<br/>Auto-sets OLLAMA_BASE_URL"]:::launcher
+    subgraph PackagingLifecycle ["Launcher & Process Orchestration (packaging/windows/launcher.py / run.py)"]
+        Launcher["Windows Launcher / run.py"]:::launcher
+        OllamaTarget{"Ollama Target Switcher (local vs remote)"}:::launcher
+        OllamaLocal["Local PC Ollama (127.0.0.1:11434)"]:::launcher
+        OllamaRemote["Remote GPU Ollama (LAN :11434)"]:::launcher
+        FastAPISpawn["FastAPI Server (:8000)"]:::launcher
         BrowserLaunch["Default Browser Launch<br/>http://127.0.0.1:8000"]:::launcher
 
-        Launcher --> PortDetect
-        PortDetect -->|"Port 11434 Busy (Ollama)"| LlamaDedicated
-        PortDetect -->|"Port 11434 Free"| LlamaDedicated
-        PortDetect -->|"Target Port Set"| FastAPISpawn
+        Launcher --> OllamaTarget
+        OllamaTarget -->|"OLLAMA_TARGET=local"| OllamaLocal
+        OllamaTarget -->|"OLLAMA_TARGET=remote"| OllamaRemote
+        OllamaTarget -->|"Preflight Verified"| FastAPISpawn
         FastAPISpawn --> BrowserLaunch
     end
 
-    subgraph ClientLayer ["Client Presentation Layer (127.0.0.1 Loopback)"]
+    subgraph ClientLayer ["Client Presentation Layer (React 19 SPA)"]
         Browser["User Browser"]:::client
         UI["React 19 / Vite SPA (app/frontend/dist)"]:::client
-        StreamlitFallback["Legacy Streamlit UI (app/ui/)"]:::client
         BrowserLaunch -.-> Browser
         Browser <-->|"HTTP / REST"| UI
-        Browser <-->|"Optional Fallback"| StreamlitFallback
     end
 
     subgraph GatewayLayer ["FastAPI Gateway & Security Gateway (app/main.py)"]
         API["FastAPI Backend (:8000)"]:::api
-        Health["GET /health (Ollama/llama-server + Chroma + SQLite + OCR + ONNX BGE)"]:::api
+        Health["GET /health (Ollama + Chroma + SQLite + OCR + ONNX BGE)"]:::api
         CORS["Strict Loopback CORS (127.0.0.1)"]:::api
         StaticServe["Static SPA File Server (/ -> app/frontend/dist)"]:::api
         API --- Health
@@ -92,9 +90,9 @@ flowchart TD
     Chroma -.-> Dense
     FTS5 -.-> Lexical
 
-    subgraph GenerationLayer ["Low-Latency CPU Generation & Grounded Guardrails (< 30s Target)"]
-        Slot["_MODEL_SLOT = BoundedSemaphore(1) (:11434 or :11435)"]:::generation
-        Gen["Qwen 2.5 3B Q3_K_S GGUF Inference<br/>(ANSWER_MAX_TOKENS=256, 4 CPU threads)"]:::generation
+    subgraph GenerationLayer ["Grounded Generation & Guardrails"]
+        Slot["_MODEL_SLOT = BoundedSemaphore(1) (:11434)"]:::generation
+        Gen["Qwen 2.5 3B via Ollama (qwen2.5:3b)<br/>(ANSWER_MAX_TOKENS=220, local CPU or remote GPU)"]:::generation
         DetAlign["Deterministic Citation Alignment<br/>(_cite_generated_answer in 0.001s, Zero LLM loops)"]:::verify
         NumericGuard["Numeric Claim Validator (validate_numeric_claims)<br/>Strips (Page N) + Exact Evidence Extraction Fallback"]:::verify
         AbstainGate["Fast Clean Abstention Gate<br/>(_has_unmatched_question_anchor + _denies_question_topic)"]:::verify

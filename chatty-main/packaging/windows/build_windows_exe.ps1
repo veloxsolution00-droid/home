@@ -1,22 +1,19 @@
 <#
 .SYNOPSIS
-  Builds a single self-contained offline Windows installer (RND2_Setup.exe, target <= 1.9 GB).
+  Builds a single Windows installer (RND2_Setup.exe) bundling the FastAPI backend, React SPA, and vendored ONNX models for Ollama-backed inference.
 .DESCRIPTION
-  Before running this script, stage these offline assets in the repo root:
-    1. bin\llama-server.exe                    (~25 MB, from llama.cpp Windows CPU release)
-    2. bin\tesseract\tesseract.exe + tessdata  (~40 MB, optional for scanned PDF OCR)
-    3. models\llm\qwen2.5-3b-instruct-q3_k_s.gguf (~1.40 GB)
-    4. models\reranker\bge-reranker-base-int8\ (model_quantized.onnx + tokenizer.json, ~270 MB)
-    5. models\embeddings\bge-small-en-v1.5-int8\ (model_quantized.onnx + tokenizer.json, ~35 MB)
+  Before running this script, stage the ONNX assets in the repo root:
+    1. models\reranker\bge-reranker-base-int8\ (model_quantized.onnx + tokenizer.json, ~270 MB)
+    2. models\embeddings\bge-small-en-v1.5-int8\ (model_quantized.onnx + tokenizer.json, ~35 MB)
+    3. bin\tesseract\tesseract.exe + tessdata (optional for scanned PDF OCR)
+  LLM generation (`qwen2.5:3b`) runs via local or remote Ollama (`ollama pull qwen2.5:3b`).
 #>
 $ErrorActionPreference = "Stop"
 $RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 Set-Location $RepoRoot
 
-Write-Host "=== 1. Checking required staged offline assets ===" -ForegroundColor Cyan
+Write-Host "=== 1. Checking required staged ONNX and frontend assets ===" -ForegroundColor Cyan
 $required = @(
-    "bin\llama-server.exe",
-    "models\llm",
     "models\reranker\bge-reranker-base-int8",
     "models\embeddings\bge-small-en-v1.5-int8",
     "app\frontend\dist\index.html"

@@ -8,7 +8,8 @@ import {
   Copy,
   FileText,
   Gauge,
-  AlertTriangle
+  AlertTriangle,
+  RotateCcw
 } from 'lucide-react'
 import TiltCard from './TiltCard.jsx'
 import logoDark from '../assets/logo_dark.png'
@@ -93,6 +94,15 @@ export default function ChatMessage({ message, theme = 'light' }) {
             </div>
           ) : (
             <div className="assistant-body">
+              {(message.memory_cleared || data.memory_cleared || message.memory_notice || data.memory_notice) && (
+                <div className="memory-cleared-notice" role="status">
+                  <RotateCcw size={13} />
+                  <span>
+                    {message.memory_notice || data.memory_notice || 'The previous memory has been cleared.'}
+                  </span>
+                </div>
+              )}
+
               {message.stopped && (
                 <div className="stopped-notice">
                   <AlertTriangle size={13} />

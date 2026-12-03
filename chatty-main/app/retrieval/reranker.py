@@ -23,8 +23,8 @@ _STOP = {"the", "and", "for", "with", "what", "when", "where", "which", "who", "
 # subject's name; it is demoted unless the question is actually about it.
 _APPARATUS = re.compile(
     r"(about this edition|copyright|isbn|transcription, correction|"
-    r"editorial commentary|\[UVAstudstaff\]|^\s*glossary\s*$|^\s*index\s*$|"
-    r"all rights reserved|read and download free books|downloaded from [a-z0-9.-]+|"
+    r"editorial commentary|\[(?:[A-Za-z0-9_.-]*(?:staff|editor|transcrib|annotat|curat)[A-Za-z0-9_.-]*)\]|^\s*glossary\s*$|^\s*index\s*$|"
+    r"all rights reserved|(?:read|browse)\s+and\s+download\s+(?:free\s+)?(?:books?|texts?|ebooks?|documents?)|downloaded from [a-z0-9.-]+|"
     r"index\s+to\s+exhibits|consent\s+of\s+independent\s+registered\s+public\s+accounting|"
     r"certification\s+pursuant\s+to\s+18\s+u\.?s\.?c|sarbanes-oxley\s+act\s+of\s+2002|"
     r"power\s+of\s+attorney)",

@@ -190,7 +190,8 @@ def _load_onnx_embedder(model_dir: str | Path):
         onnx_file, tok_file = _resolve_model_files(resolved)
         opts = ort.SessionOptions()
         opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-        opts.intra_op_num_threads = max(1, min(int(getattr(settings, "onnx_threads", 2) or 2), 2))
+        cpu_cap = max(2, int(os.cpu_count() or 4))
+        opts.intra_op_num_threads = max(1, min(int(getattr(settings, "onnx_threads", 3) or 3), cpu_cap))
         opts.inter_op_num_threads = 1
         opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
         session = ort.InferenceSession(str(onnx_file), sess_options=opts, providers=["CPUExecutionProvider"])

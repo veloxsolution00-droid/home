@@ -78,6 +78,7 @@ def put_result(kind, query, owner_id, corpus_version, config_version, payload, q
                 or not (verification.get("passed") or verification.get("verdict") == "EXACT_PASSAGE_MATCH")):
             return
     if kind=="retrieval" and not (payload.get("hits") or payload.get("sources")): return
+    if kind=="general" and (payload.get("status") != "success" or payload.get("abstained") or not str(payload.get("answer", "")).strip()): return
     normalized=normalize_query(query); key=_key(kind,owner_id,corpus_version,config_version,normalized,question_type)
     with _lock:
         _results[key]={"kind":kind,"owner":owner_id,"corpus":corpus_version,"config":config_version,
@@ -145,6 +146,32 @@ def invalidate_document(document_id):
         except Exception:
             pass
     return removed
+
+
+def purge_expired(owner_id=None):
+    """Remove expired entries from both process-local and persistent caches."""
+    now = time.time()
+    mem_removed = 0
+    with _lock:
+        for k in list(_results):
+            item = _results[k]
+            if item.get("expires", 0) <= now and (owner_id is None or item.get("owner") == owner_id):
+                _results.pop(k, None)
+                mem_removed += 1
+        for k in list(_embeddings):
+            if _embeddings[k].get("expires", 0) <= now:
+                _embeddings.pop(k, None)
+    db_removed = 0
+    if getattr(settings, "persistent_cache_enabled", False):
+        try:
+            from app.storage.database import db_cache_purge_expired
+            db_removed = db_cache_purge_expired(
+                owner_id=owner_id,
+                max_age_seconds=settings.cache_ttl_seconds,
+            )
+        except Exception:
+            db_removed = 0
+    return max(mem_removed, db_removed)
 
 
 def clear():

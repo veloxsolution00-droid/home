@@ -1,7 +1,7 @@
-; Inno Setup Script — Packages RND2 (--onedir) + llama-server + ONNX models + Qwen 2.5 3B Q3_K_S
-; into ONE single offline Windows installer: RND2_Setup.exe (~1.76 - 1.85 GB)
+; Inno Setup Script — Packages RND2 (--onedir) + ONNX INT8 models for Ollama LLM inference
+; Produces Windows installer: RND2_Setup.exe
 
-#define MyAppName "RND2 Offline Document AI"
+#define MyAppName "RND2 Document AI"
 #define MyAppVersion "2.0.0"
 #define MyAppExeName "RND2.exe"
 
@@ -31,13 +31,13 @@ Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription
 Source: "..\..\dist\RND2\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; Copy standalone .env template as .env if user does not already have one
 Source: "env.exe.template"; DestDir: "{app}"; DestName: ".env"; Flags: onlyifdoesntexist
-; Local binaries: bin/llama-server.exe (+ optional bin/tesseract/*)
-Source: "..\..\bin\*"; DestDir: "{app}\bin"; Flags: ignoreversion recursesubdirs createallsubdirs
-; Vendored offline models:
-;   models/llm/qwen2.5-3b-instruct-q3_k_s.gguf (~1.40 GB)
+; Optional local OCR binaries: bin/tesseract/*
+Source: "..\..\bin\tesseract\*"; DestDir: "{app}\bin\tesseract"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
+; Vendored offline ONNX retrieval/reranker models:
 ;   models/reranker/bge-reranker-base-int8/*   (~270 MB)
 ;   models/embeddings/bge-small-en-v1.5-int8/* (~35 MB)
-Source: "..\..\models\*"; DestDir: "{app}\models"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\..\models\embeddings\*"; DestDir: "{app}\models\embeddings"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\..\models\reranker\*"; DestDir: "{app}\models\reranker"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Dirs]
 Name: "{app}\data\uploads"

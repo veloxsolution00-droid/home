@@ -24,20 +24,27 @@ def list_docs(owner_id="local"):
         result.append(item)
     return result
 
-def save_document(document_id, filename, document_type, storage_path, file_size=0):
+def save_document(document_id, filename, document_type, storage_path, file_size=None):
     """Compatibility API; ingestion uses database.save_document with full metadata."""
     import hashlib
     p=Path(storage_path); digest=hashlib.sha256(p.read_bytes()).hexdigest() if p.exists() else ""
+    metadata = {"file_size": int(file_size)} if file_size is not None else {}
     db.save_document({"document_id":document_id,"owner_id":LOCAL_OWNER_ID,"filename":filename,
         "stored_filename":p.name,"original_path":str(p),"content_hash":digest,"file_format":document_type,
         "uploaded_at":now(),"updated_at":now(),"processing_status":"uploaded","extraction_status":"pending",
-        "indexing_status":"pending","chunk_count":0,"source_metadata":{},"extracted_path":None,"processing_error":None})
+        "indexing_status":"pending","chunk_count":0,"source_metadata":metadata,"extracted_path":None,"processing_error":None})
 
-def reconcile():
-    """Reconcile metadata, vectors and FTS without promoting partial indexes."""
+def reconcile(purge_orphans: bool = False):
+    """Reconcile metadata, vectors and FTS without promoting partial indexes.
+
+    By default, orphaned vector/FTS entries are only reported so a transient
+    path or registry mismatch cannot wipe stored embeddings on startup. Pass
+    purge_orphans=True for explicit administrative cleanup.
+    """
     events = []
     documents = db.list_documents()
     known_ids = {doc["document_id"] for doc in documents}
+    reconciled_ids = []
     vector_ids = None
     try:
         vector_ids = store.list_chunk_document_ids()
@@ -57,6 +64,8 @@ def reconcile():
                 events.append(message)
                 db.log_recovery_event("error", "document_deletion_recovery_failed", message, document_id)
             continue
+        if doc.get("processing_status") != "processing":
+            reconciled_ids.append(document_id)
         original = Path(doc.get("original_path") or "")
         if not original.is_file():
             message = f"Original missing: {doc.get('filename')} ({document_id})"
@@ -91,6 +100,7 @@ def reconcile():
                                    indexing_status="recovery_required", processing_error=message,
                                    updated_at=now())
                 events.append(message)
+                db.log_recovery_event("error", "fts_index_mismatch", message, document_id)
         elif actual or expected or (
             doc.get("processing_status") == "indexed" and doc.get("indexing_status") == "complete"
         ):
@@ -121,6 +131,8 @@ def reconcile():
             events.append(message)
             db.log_recovery_event("warning", "partial_index", message, document_id)
 
+    db.mark_documents_reconciled(reconciled_ids, reconciled_at=now())
+
     orphan_vectors = sorted(vector_ids - known_ids) if vector_ids is not None else []
     orphan_fts = sorted(fts_ids - known_ids)
     if orphan_vectors:
@@ -131,6 +143,66 @@ def reconcile():
         message = f"Orphan SQLite FTS document IDs detected: {len(orphan_fts)}"
         events.append(message)
         db.log_recovery_event("warning", "orphaned_fts", message, None)
+
+    if purge_orphans and (orphan_vectors or orphan_fts):
+        active_job_doc_ids = {
+            job["document_id"]
+            for status in ("queued", "processing", "cancel_requested", "deleting")
+            for job in db.jobs_with_status(status)
+            if job.get("document_id")
+        }
+        vector_purge_targets = [did for did in orphan_vectors if did not in active_job_doc_ids]
+        fts_only_targets = [
+            did for did in orphan_fts
+            if did not in active_job_doc_ids and did not in set(vector_purge_targets)
+        ]
+        purged_vectors = 0
+        for did in vector_purge_targets:
+            try:
+                store.delete(did)
+                purged_vectors += 1
+            except Exception as exc:
+                err_msg = f"Failed to purge orphan vector chunks for {did}: {exc}"
+                events.append(err_msg)
+                db.log_recovery_event("error", "orphan_vector_purge_failed", err_msg, did)
+        if purged_vectors:
+            purge_msg = f"Purged orphan ChromaDB document IDs: {purged_vectors}"
+            events.append(purge_msg)
+            db.log_recovery_event("info", "orphaned_vectors_purged", purge_msg, None)
+
+        purged_fts = 0
+        for did in fts_only_targets:
+            try:
+                db.remove_indexed_chunks(did)
+                purged_fts += 1
+            except Exception as exc:
+                err_msg = f"Failed to purge orphan FTS chunks for {did}: {exc}"
+                events.append(err_msg)
+                db.log_recovery_event("error", "orphan_fts_purge_failed", err_msg, did)
+        if purged_fts:
+            purge_msg = f"Purged orphan SQLite FTS document IDs: {purged_fts}"
+            events.append(purge_msg)
+            db.log_recovery_event("info", "orphaned_fts_purged", purge_msg, None)
+
+        extracted_dir = Path(db.settings.extracted_path)
+        if extracted_dir.is_dir():
+            purged_extracted = 0
+            for ext_file in extracted_dir.iterdir():
+                if not ext_file.is_file():
+                    continue
+                doc_stem = ext_file.name.split(".", 1)[0]
+                if doc_stem and doc_stem not in known_ids and doc_stem not in active_job_doc_ids:
+                    try:
+                        ext_file.unlink(missing_ok=True)
+                        purged_extracted += 1
+                    except Exception as exc:
+                        err_msg = f"Failed to purge orphan extracted artifact {ext_file.name}: {exc}"
+                        events.append(err_msg)
+                        db.log_recovery_event("error", "orphan_extracted_purge_failed", err_msg, doc_stem)
+            if purged_extracted:
+                purge_msg = f"Purged orphan extracted artifact(s): {purged_extracted}"
+                events.append(purge_msg)
+                db.log_recovery_event("info", "orphaned_extracted_purged", purge_msg, None)
     return events
 
 class JobNotFoundError(Exception):
@@ -179,12 +251,6 @@ def remove_document_record(document_id, allow_active_job_id=None, resume=False):
     except Exception as exc:
         db.mark_document_deletion_failed(document_id, exc)
         raise
-
-def remove_indexed_chunks(document_id):
-    from app.cache.manager import invalidate_document
-    invalidate_document(document_id)
-    store.collection().delete(where={"document_id":document_id})
-    db.remove_indexed_chunks(document_id)
 
 def remove(document_id):
     # Let the API distinguish a missing document, an active worker conflict,

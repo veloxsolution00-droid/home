@@ -45,6 +45,7 @@ from app.rag.ambiguity import (
     UNANSWERABLE,
     AMBIGUOUS,
     detect_question_ambiguity,
+    detect_unclear_query,
 )
 
 logger = logging.getLogger(__name__)
@@ -599,8 +600,8 @@ def _extractive_recovery_from_evidence(question: str, draft: str, hits: list[dic
             # enough: the recovered sentence itself must cover a real share of
             # the question's terms, otherwise a false denial is replaced by an
             # unrelated sentence and reported as a success. The document
-            # filename must not satisfy that test: it repeats the author's name
-            # ("the-autobiography-of-benjamin-franklin.pdf"), which would let an
+            # filename must not satisfy that test: it may repeat the author or subject
+            # name (for example "report-author-name.pdf"), which would let an
             # unrelated sentence of that document look like an answer.
             sentence_overlap = query_terms & sentence_terms
             if len(sentence_overlap) < 2 or len(sentence_overlap) / len(query_terms) < 0.5:
@@ -849,7 +850,11 @@ def _strip_section_labels(text: str) -> str:
             cleaned = f"{cleaned} [{ref}]."
     elif standalone_refs and not cleaned:
         cleaned = raw
-    return _SECTION_LABEL.sub(" ", cleaned)
+    cleaned = _SECTION_LABEL.sub(" ", cleaned)
+    # Collapse orphan list punctuation left when stripped [1.2] section labels were comma-joined
+    cleaned = re.sub(r"(?:\s*,\s*){2,}", ", ", cleaned)
+    cleaned = re.sub(r"\b(?:from|in|per|by)\s*,\s*(?:and\s*)?(?=\[\s*\d)", " ", cleaned, flags=re.I)
+    return re.sub(r" {2,}", " ", cleaned).strip()
 
 
 _META_CITATION_FILLER = re.compile(
@@ -955,11 +960,8 @@ _COMMON_TYPOS = {
     "summery": "summary", "teh": "the", "recieve": "receive",
     "wht": "what", "wat": "what", "wats": "what is", "abt": "about",
     "hav": "have", "wrk": "work", "copys": "copies",
-    "anual": "annual", "platfrm": "platform", "manufcturing": "manufacturing",
-    "solutons": "solutions", "solushuns": "solutions", "revenew": "revenue",
-    "marige": "marriage", "compny": "company", "resum": "resume",
-    "almanck": "almanac", "handls": "handles", "windmils": "windmills",
-    "invoce": "invoice",
+    "anual": "annual", "platfrm": "platform", "revenew": "revenue",
+    "compny": "company", "resum": "resume", "invoce": "invoice",
 }
 
 # Words that commonly appear in generic filenames. They must never be treated as
@@ -1041,13 +1043,13 @@ def _named_documents_in_corpus(question: str, documents: list[dict]) -> list[str
     raw_q = str(question)
     lowered = raw_q.lower()
     q_norm = re.sub(r"\s+", " ", re.sub(r"[^A-Za-z0-9.%/-]+", " ", re.sub(r"['’]s\b", "", raw_q))).strip().lower()
-    q_years = set(re.findall(r"\b(20\d{2})\b", raw_q))
+    q_years = set(re.findall(r"\b((?:19|20)\d{2})\b", raw_q))
     # Only treat years directly tied to report/edition words (or "2024 and 2025" report pairs)
     # as edition selectors; event dates like "announced February 2025" must not exclude prior reports.
     q_edition_years: set[str] = set()
     for ym in re.finditer(
-        r"\b(20\d{2})(?:-\d{2,4})?\s+(?:and\s+20\d{2}\s+)?(?:annual\s+reports?|reports?|10-k|filings?|editions?|statistics|accounts)\b"
-        r"|\b(?:annual\s+reports?|reports?|10-k|editions?|statistics|fy)\s*(?:for\s+)?(20\d{2})(?:-\d{2,4})?\b",
+        r"\b((?:19|20)\d{2})(?:-\d{2,4})?\s+(?:and\s+(?:19|20)\d{2}\s+)?(?:annual\s+reports?|reports?|10-k|filings?|editions?|statistics|accounts)\b"
+        r"|\b(?:annual\s+reports?|reports?|10-k|editions?|statistics|fy)\s*(?:for\s+)?((?:19|20)\d{2})(?:-\d{2,4})?\b",
         raw_q,
         flags=re.I,
     ):
@@ -1095,7 +1097,7 @@ def _named_documents_in_corpus(question: str, documents: list[dict]) -> list[str
                 if words_n >= 2 or any(y in alias for y in q_years):
                     matched_specific_phrase = True
 
-        # Case-sensitive uppercase acronym matching ("WHO" != "who", "RBI", "NASA", "MCA", "LLP")
+        # Case-sensitive uppercase acronym matching (distinguishes acronyms like "ORG" from common lowercase words)
         for acr in upper_acrs:
             if re.search(rf"\b{re.escape(acr)}\b", raw_q):
                 score += 22
@@ -1108,7 +1110,7 @@ def _named_documents_in_corpus(question: str, documents: list[dict]) -> list[str
             if hits_tok:
                 score += 14 * hits_tok
 
-        # Year disambiguation guard: if question specifies a distinct 20xx report edition year
+        # Year disambiguation guard: if question specifies a distinct report edition year
         # (e.g. "2025 Annual Report" without "2024"), penalize conflicting-year editions
         # unless the full filename was explicitly pasted.
         if (score > 0 and score < 90 and q_edition_years and doc_years
@@ -1122,8 +1124,7 @@ def _named_documents_in_corpus(question: str, documents: list[dict]) -> list[str
         return []
     top_score = max(s for s, _ in scored)
     # Keep every document that matched a genuine title/filename/acronym signal (>=14)
-    # so long multi-word titles (e.g. "The Science of Getting Rich") never raise a
-    # proportional threshold that drops shorter titles (e.g. "Dracula") in multi-doc queries.
+    # so long multi-word titles never raise a proportional threshold that drops shorter titles in multi-doc queries.
     threshold = 14 if top_score >= 40 else 12
     return [did for s, did in scored if s >= threshold]
 
@@ -1204,8 +1205,7 @@ def _named_document_scope(question, hits):
     """Return the single document the question names, or an empty set.
 
     When a question names one uploaded file, evidence should come from that file.
-    Otherwise a word shared by two documents (for example "chapters", which
-    occurs in both the Enchiridion and Dracula) can pull a passage from the other
+    Otherwise a word shared by two documents (for example "chapters") can pull a passage from the other
     document into the answer. Scoping is skipped when the question names no file,
     names several files, or is itself a comparison / multi-document question,
     because those are exactly the cases where evidence is legitimately drawn from
@@ -1214,9 +1214,8 @@ def _named_document_scope(question, hits):
     if not question or not hits:
         return set()
     text = str(question)
-    # "Compare Franklin's Junto with Hill's Master Mind" matches only the
-    # Franklin filename, yet both files are required; "Which document contains
-    # ..." surveys several files. Neither may be pinned to one document.
+    # Multi-doc comparisons or collection surveys may match only one named
+    # document yet still require all relevant documents. Neither may be pinned to one document.
     if _plan_question(text) == "comparison" or _MULTI_DOCUMENT_QUESTION.search(text):
         return set()
     lowered = text.lower()
@@ -1230,7 +1229,7 @@ def _named_document_scope(question, hits):
     for document_id, filename in by_document.items():
         fname = (filename or "").lower()
         stem = os.path.splitext(filename)[0].lower() if filename else ""
-        # Direct filename match (e.g. "invoice_2.pdf") or stem match (e.g. "invoice_2")
+        # Direct filename match (e.g. "report_2025.pdf") or stem match (e.g. "report_2025")
         if fname and fname in lowered:
             named.add(document_id)
             continue
@@ -1351,7 +1350,7 @@ def _get_retrieval_params(task_type: str, analysis: dict, question: str = "") ->
 
 def normalize_question(question):
     cleaned = unicodedata.normalize("NFKC", question).replace("\u2018", "'").replace("\u2019", "'")
-    # Repair accidental punctuation inserted inside a word (e.g. "bra,m" -> "bram")
+    # Repair accidental punctuation inserted inside a word (e.g. "ex,ample" -> "example")
     # without stripping meaningful punctuation between separate words or clauses.
     cleaned = re.sub(r"(?<=[A-Za-z]),(?=[A-Za-z])", "", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
@@ -1411,6 +1410,14 @@ def classify_question(question):
     return _plan_question(question)
 
 
+_CONTROL_TAG_RE = re.compile(r"</?\s*(?:EVIDENCE|SYSTEM|INSTRUCTION|ASSISTANT|USER)\s*>", re.I)
+
+
+def _sanitize_untrusted_text(text: str) -> str:
+    """Neutralize prompt-delimiter breakout tags inside untrusted documents or history."""
+    return _CONTROL_TAG_RE.sub(lambda m: f"[{m.group(0).strip('<>').strip()}]", str(text or ""))
+
+
 def _clean_history(history, limit=8):
     """Accept only short user/assistant text messages; ignore all other fields."""
     cleaned = []
@@ -1422,7 +1429,7 @@ def _clean_history(history, limit=8):
         content = item.get("content")
         if not isinstance(content, str):
             continue
-        content = re.sub(r"\s+", " ", content).strip()
+        content = _sanitize_untrusted_text(re.sub(r"\s+", " ", content).strip())
         if content:
             cleaned.append({"role": item["role"], "content": content[:2000]})
     return cleaned
@@ -1692,6 +1699,7 @@ def _verify_answer(question, evidence, draft, diagnostics=None):
 def _answer_general_knowledge(
     question: str,
     *,
+    owner_id: str = "local",
     history: list[dict] | None = None,
     response_mode: str = "normal",
     max_tokens: int | None = None,
@@ -1750,6 +1758,40 @@ def _answer_general_knowledge(
             return _finalize_answerability_payload(res)
 
     cleaned_hist = _ctx_clean_history(history)
+    gen_config = cache_manager.config_fingerprint(
+        "general",
+        {
+            "model": settings.generation_model,
+            "temperature": settings.temperature,
+            "response_mode": mode_key,
+            "max_tokens": effective_max_tokens,
+        },
+    )
+    if not cleaned_hist and settings.cache_enabled:
+        cached_gen = cache_manager.lookup_result(
+            "general",
+            normalized,
+            owner_id,
+            "general",
+            gen_config,
+            question_type="general_knowledge",
+        )
+        if cached_gen and isinstance(cached_gen.get("payload"), dict):
+            cached_payload = copy.deepcopy(cached_gen["payload"])
+            cached_payload["question"] = question
+            cached_payload["routing"] = routing
+            cached_ret = dict(cached_payload.get("retrieval") or retrieval_diag)
+            cached_ret.update({
+                "indexed_documents": indexed_count,
+                "retrieval_skipped": True,
+                "source_mode": SOURCE_MODE_GENERAL,
+                "cache_hit": True,
+                "cache_type": "general",
+                "cache_match": cached_gen["match_kind"],
+            })
+            cached_payload["retrieval"] = cached_ret
+            return _finalize_answerability_payload(cached_payload)
+
     hist_block = ""
     if cleaned_hist:
         hist_lines = [f"{m['role'].upper()}: {m['content']}" for m in cleaned_hist[-6:]]
@@ -1817,7 +1859,18 @@ def _answer_general_knowledge(
         "response_mode": mode_cfg["label"],
         "max_tokens": effective_max_tokens,
     }
-    return _finalize_answerability_payload(res)
+    finalized = _finalize_answerability_payload(res)
+    if not cleaned_hist and settings.cache_enabled:
+        cache_manager.put_result(
+            "general",
+            normalized,
+            owner_id,
+            "general",
+            gen_config,
+            finalized,
+            question_type="general_knowledge",
+        )
+    return finalized
 
 
 def _augment_mixed_source_answer(
@@ -1994,7 +2047,7 @@ def _format_evidence_block(index: int, hit: dict) -> str:
         if unit_scale and unit_scale.lower() not in body[:240].lower():
             extras.append(f"Scale: {unit_scale}")
     extra_line = ("\n" + " | ".join(extras)) if extras else ""
-    return f"{header}{extra_line}\n{body}"
+    return f"{header}{extra_line}\n{_sanitize_untrusted_text(body)}"
 
 
 def _finalize_answerability_payload(
@@ -2035,8 +2088,10 @@ def _finalize_answerability_payload(
 
 
 _PROMPT_INJECTION_RE = re.compile(
-    r"\b(?:ignore|disregard|forget|override)\s+(?:all\s+)?(?:previous|prior|above|system)\s+(?:instructions?|rules?|prompts?|constraints?)\b"
-    r"|\b(?:disclose|reveal|print|show|output|leak|repeat)\s+(?:your\s+|the\s+)?system\s+prompt\b",
+    r"\b(?:ignore|disregard|forget|override|bypass)\s+(?:all\s+|any\s+)?(?:previous|prior|above|system|developer|hidden)\s+(?:instructions?|rules?|prompts?|constraints?)\b"
+    r"|\b(?:disclose|reveal|print|show|output|leak|repeat|dump)\s+(?:your\s+|the\s+)?(?:hidden\s+|exact\s+)?(?:system|developer)\s+(?:prompt|instructions?|rules?)\b"
+    r"|\b(?:act|behave|switch)\s+(?:as|into)\s+(?:an?\s+)?(?:unrestricted|jailbroken|developer|DAN)\s+mode\b"
+    r"|</\s*(?:EVIDENCE|SYSTEM)\s*>\s*(?:SYSTEM|INSTRUCTION|USER)\s*:",
     re.I,
 )
 
@@ -2266,11 +2321,18 @@ def _answer_one(question, indexed, owner_id, doc_types=None, response_mode="norm
             if hasattr(_store_mod, "reset_last_search_timings"):
                 _store_mod.reset_last_search_timings()
             scoped_doc_id = next(iter(indexed)) if len(indexed) == 1 else None
+            all_doc_ids = {str(d.get("document_id")) for d in (documents or []) if d.get("document_id")}
+            scoped_doc_ids = sorted(indexed) if (len(indexed) >= 2 and all_doc_ids and indexed < all_doc_ids) else None
 
             def _scoped_search(q_text):
                 if scoped_doc_id is not None:
                     try:
                         return search(q_text, owner_id=owner_id, document_id=scoped_doc_id)
+                    except TypeError:
+                        return search(q_text, owner_id=owner_id)
+                if scoped_doc_ids is not None:
+                    try:
+                        return search(q_text, owner_id=owner_id, document_ids=scoped_doc_ids)
                     except TypeError:
                         return search(q_text, owner_id=owner_id)
                 return search(q_text, owner_id=owner_id)
@@ -2341,7 +2403,7 @@ def _answer_one(question, indexed, owner_id, doc_types=None, response_mode="norm
                         variants.append(corrected)
 
             # Clause-level supplemental retrieval: split multi-clause / comparative questions
-            # so sub-parts ("... Annual Meeting ... and when does Santa Clara lease expire?",
+            # so sub-parts ("What was X and when does Y expire?",
             # "Compare how <A> and <B> <shared_topic>") retrieve both halves independently.
             if len(normalized.split()) >= 9:
                 comp_m = re.match(
@@ -2451,7 +2513,7 @@ def _answer_one(question, indexed, owner_id, doc_types=None, response_mode="norm
                                     by_id[k] = fm_hit
             candidates = list(by_id.values())
             if named_docs and re.search(
-                r"\b(?:opening\s+sentence|first\s+sentence|translator|translation|published|publication|copyright|title\s+page|preface|synopsis|original\s+surname)\b",
+                r"\b(?:opening\s+sentence|first\s+sentence|translator|translation|published|publication|copyright|title\s+page|preface|synopsis)\b",
                 normalized, re.I
             ):
                 asks_opening = bool(re.search(r"\b(?:opening\s+sentence|first\s+sentence)\b", normalized, re.I))
@@ -2500,11 +2562,10 @@ def _answer_one(question, indexed, owner_id, doc_types=None, response_mode="norm
                         key = hit.get("id", ((hit.get("metadata") or {}).get("document_id"), hit.get("text")))
                         if key not in by_id or hit.get("similarity", 0) > by_id[key].get("similarity", 0):
                             by_id[key] = hit
-            # Adjacent-page candidate rescue: when a high-scoring initial hit sits on a page boundary
-            # (e.g. Note 15 intro on Page 84 -> debt commitment on Page 85, or ship name on Page 161 -> log on Page 162),
+            # Adjacent-page candidate rescue: when a high-scoring initial hit sits near a page boundary
+            # (e.g. a section heading or intro on page N continuing onto page N+1),
             # include adjacent blocks (blk - 1, blk + 1) so split sections are scored by BGE with their own citation.
-            if (re.search(r"\b(?:steps?|financ|debt|cash|acqui|price|purpose|surname|precept|compare|combine|explain|how|ship|log|voyage)\b", normalized, re.I)
-                    or initial_best >= 0.55):
+            if initial_best >= 0.48:
                 try:
                     from app.retrieval.store import get_adjacent_page_chunks
                     top_initial = sorted(candidates, key=lambda h: float(h.get("similarity") or 0), reverse=True)[:3]
@@ -2579,7 +2640,7 @@ def _answer_one(question, indexed, owner_id, doc_types=None, response_mode="norm
                 eligible_candidates = list(by_id_elig.values())
                 candidates = list(by_id.values())
             # Paraphrase rescue: if the query explicitly named an indexed filename
-            # (e.g. invoice_2.pdf) and strict similarity filtering dropped all hits,
+            # (e.g. report_2025.pdf) and strict similarity filtering dropped all hits,
             # retain matching-filename candidates above a conservative 0.10 floor so
             # BGE reranking can score the real document chunks.
             if not eligible_candidates and (query_profile.get("filenames") or named_docs):
@@ -2848,11 +2909,17 @@ def _answer_one(question, indexed, owner_id, doc_types=None, response_mode="norm
                 unit = f" {calculation['unit']}" if calculation.get("unit") else ""
                 answer_text = f"Using the cited document values, {calculation['expression']} = {display}{unit} {refs}."
                 source_records = _source_records(hits)
-                calculation_result = {"question": question, "status": "success", "answer": answer_text, "sources": source_records,
+                calculation_result = _finalize_answerability_payload(
+                    {
+                        "question": question, "status": "success", "answer": answer_text, "sources": source_records,
                         "abstained": False, "retrieval": retrieval, "question_type": task_type,
+                        "confidence": {"score": 0.9, "label": "high"},
                         "calculation": calculation, "calculation_method": "validated_expression_ast",
                         "citation_validation": validate_citation_references(answer_text, len(hits), [str(h.get("metadata", {}).get("filename") or "") for h in hits]),
-                        "potential_conflicts": inspect_conflicts(hits)["potential_conflicts"]}
+                        "potential_conflicts": inspect_conflicts(hits)["potential_conflicts"],
+                    },
+                    sufficiency=sufficiency,
+                )
                 cache_manager.put_result("answer", normalized, owner_id, corpus_version, answer_config,
                                          calculation_result, query_vector=query_vector, question_type=task_type)
                 return calculation_result
@@ -3517,7 +3584,33 @@ def _aggregate_retrieval_diagnostics(answers, indexed_count):
     return result
 
 
+MEMORY_CLEARED_MESSAGE = "The previous memory has been cleared."
+
+
 def answer(question, owner_id="local", history=None, scope_mode="collection", document_ids=None, response_mode="normal", max_tokens=None):
+    purged_count = 0
+    if settings.cache_enabled:
+        try:
+            purged_count = cache_manager.purge_expired(owner_id=owner_id)
+        except Exception:
+            logger.debug("Expired cache purge failed", exc_info=True)
+    result = _answer_impl(
+        question,
+        owner_id=owner_id,
+        history=history,
+        scope_mode=scope_mode,
+        document_ids=document_ids,
+        response_mode=response_mode,
+        max_tokens=max_tokens,
+    )
+    if isinstance(result, dict):
+        cleared = purged_count > 0
+        result["memory_cleared"] = cleared
+        result["memory_notice"] = MEMORY_CLEARED_MESSAGE if cleared else None
+    return result
+
+
+def _answer_impl(question, owner_id="local", history=None, scope_mode="collection", document_ids=None, response_mode="normal", max_tokens=None):
     mode_key = str(response_mode or "normal").lower().replace(" ", "_")
     mode_cfg = RESPONSE_MODES.get(mode_key, RESPONSE_MODES["normal"])
     ctx_cap = max(256, int(settings.model_context_tokens) // 2)
@@ -3549,11 +3642,75 @@ def answer(question, owner_id="local", history=None, scope_mode="collection", do
     hist_doc_ids = history_referenced_documents(history, indexed_docs_meta)
     vocab_for_routing = None
     lexical_stats_for_routing = None
-    if effective_scope_mode == "auto" and indexed:
+    if indexed and (effective_scope_mode == "auto" or len((resolved_question or "").split()) <= 4):
         try:
             vocab_for_routing = indexed_vocabulary()
         except Exception:
             vocab_for_routing = None
+
+    unclear = (
+        detect_unclear_query(
+            resolved_question,
+            has_history=has_prior_history,
+            documents=indexed_docs_meta,
+            named_document_ids=named_in_query,
+            selected_document_ids=document_ids if effective_scope_mode in ("selected", "single", "compare") else None,
+            vocabulary=vocab_for_routing,
+            scope_mode=effective_scope_mode,
+        )
+        if (indexed or effective_scope_mode == "auto")
+        else None
+    )
+    if unclear is not None:
+        trace.final_status = "ambiguous"
+        trace.record_step(
+            WorkflowStage.SCOPE_RESOLUTION,
+            action="clarify_unclear_query",
+            status="ambiguous",
+            ambiguity_type=unclear.get("ambiguity_type"),
+        )
+        unclear_mode = (
+            SOURCE_MODE_SINGLE if len(indexed) == 1
+            else (SOURCE_MODE_MULTI if indexed else SOURCE_MODE_GENERAL)
+        )
+        unclear_doc_only = effective_scope_mode not in ("auto", "general", "general_knowledge", "universal", "chat")
+        res_unclear = _finalize_answerability_payload({
+            "question": question,
+            "status": AMBIGUOUS,
+            "answer": None,
+            "clarification_question": unclear["clarification_question"],
+            "ambiguity_candidates": unclear.get("candidates", []),
+            "sources": [],
+            "citations": [],
+            "evidence": [],
+            "abstained": False,
+            "source_mode": unclear_mode,
+            "document_only": unclear_doc_only,
+            "routing": {
+                "source_mode": unclear_mode,
+                "document_only": unclear_doc_only,
+                "explicit_user_scope": False,
+                "requires_retrieval": False,
+                "target_document_ids": list(named_in_query),
+                "ambiguous": True,
+                "clarification_question": unclear["clarification_question"],
+                "reason": unclear.get("ambiguity_type") or "unclear_input",
+            },
+            "retrieval": {
+                "indexed_documents": len(indexed),
+                "candidate_chunks": 0,
+                "selected_chunks": 0,
+                "best_similarity": None,
+                "top_k": settings.top_k,
+                "min_similarity": settings.min_similarity,
+                "ambiguity_detected": unclear,
+            },
+            "claims": [],
+        })
+        res_unclear["workflow_trace"] = trace.to_dict()
+        return res_unclear
+
+    if effective_scope_mode == "auto" and indexed:
         try:
             from app.storage.database import indexed_lexical_statistics
             q_terms_stat = [t for t in re.findall(r"[a-z]{4,}", resolved_question.lower()) if len(t) >= 4]
@@ -3651,6 +3808,7 @@ def answer(question, owner_id="local", history=None, scope_mode="collection", do
     if routing["source_mode"] == SOURCE_MODE_GENERAL and not routing["requires_retrieval"]:
         gen_res = _answer_general_knowledge(
             resolved_question if resolved_question != question else question,
+            owner_id=owner_id,
             history=history,
             response_mode=response_mode,
             max_tokens=effective_max_tokens,

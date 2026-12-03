@@ -141,7 +141,7 @@ def _content_terms(question: str) -> set[str]:
 def _salient_anchors(text: str) -> set[str]:
     """Proper nouns, numbers and quoted terms that anchor a question."""
     anchors: set[str] = set()
-    # Strip filenames (e.g. invoice_2.pdf) and explicit "page N" labels before collecting numeric anchors
+    # Strip filenames (e.g. report_2025.pdf) and explicit "page N" labels before collecting numeric anchors
     scrubbed = re.sub(r"\b[A-Za-z0-9_-]+\.(?:pdf|docx?|txt|csv|xlsx?|pptx?|rtf)\b", " ", text or "", flags=re.I)
     scrubbed_nums = re.sub(r"\bpage\s+\d+(?:\s*[-–]\s*\d+)?\b", " ", scrubbed, flags=re.I)
     for match in re.findall(r"\b[A-Z][A-Za-z'\u2019\-]{2,}(?:\s+[A-Z][A-Za-z'\u2019\-]{2,})*", scrubbed):
