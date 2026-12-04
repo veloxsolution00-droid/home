@@ -51,9 +51,7 @@ _DANGLING_FRAGMENT_RE = re.compile(
     r"(?:explain|summari[sz]e|describe|compare|contrast|list|show\s+me|give\s+me|find)\s*(?:the|a|an|this|that|both)?|"
     r"according\s+to(?:\s+(?:the|this|that))?"
     r")\s*[?.!,:;]*$",
-    re.I,
 )
-
 _AMBIGUOUS_COMPARE_RE = re.compile(
     r"^\s*(?:please\s+)?(?:compare|contrast|what(?:'s| is) the difference between)\s+"
     r"(?:the\s+)?(?:two|both|these|those)\s+"

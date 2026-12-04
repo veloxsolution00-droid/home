@@ -1,9 +1,11 @@
 # Local secrets and runtime configuration
+.venv_exe/
 .env
 .venv/
 data/
 bin/
 models/
+dist_installer/
 # Python generated files
 __pycache__/
 *.py[cod]
@@ -23,9 +25,14 @@ data/logs/*
 data/jobs/*
 !data/jobs/.gitkeep
 offline/*
+# Staged bundled Ollama runtime + qwen2.5:3b blobs (build input, ~2 GB).
+packaging/ollama/
 # Local backups and machine-specific evaluation output must never be committed.
 backup_*/
 evaluation/live_results/
 evaluation/local_corpus_audit.json
 evaluation/baseline_test_results.json
 evaluation/implementation_test_results.json
+build
+build_windows.log/
+install_test.log/

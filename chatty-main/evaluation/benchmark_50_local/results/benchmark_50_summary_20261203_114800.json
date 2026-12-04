@@ -1,0 +1,79 @@
+{
+  "timestamp": "20261203_114800",
+  "total_cases": 50,
+  "passed": 30,
+  "failed": 20,
+  "pass_rate": 0.6,
+  "total_turns": 52,
+  "status_accuracy": 0.9038,
+  "term_accuracy": 0.6346,
+  "source_accuracy": 0.9038,
+  "citation_accuracy": 0.9615,
+  "routing_accuracy": 0.9423,
+  "latency_seconds": {
+    "mean": 83.502,
+    "p50": 79.134,
+    "p95": 144.143,
+    "max": 210.664
+  },
+  "by_category": {
+    "document_factual": {
+      "total": 14,
+      "passed": 9,
+      "pass_rate": 0.6429
+    },
+    "document_numerical": {
+      "total": 25,
+      "passed": 15,
+      "pass_rate": 0.6
+    },
+    "abstention_missing": {
+      "total": 3,
+      "passed": 2,
+      "pass_rate": 0.6667
+    },
+    "calculation": {
+      "total": 3,
+      "passed": 3,
+      "pass_rate": 1.0
+    },
+    "universal_general": {
+      "total": 2,
+      "passed": 0,
+      "pass_rate": 0.0
+    },
+    "followup": {
+      "total": 2,
+      "passed": 1,
+      "pass_rate": 0.5
+    },
+    "multi_doc_comparison": {
+      "total": 1,
+      "passed": 0,
+      "pass_rate": 0.0
+    }
+  },
+  "failed_ids": [
+    "Q001",
+    "Q004",
+    "Q006",
+    "Q007",
+    "Q008",
+    "Q009",
+    "Q011",
+    "Q013",
+    "Q014",
+    "Q021",
+    "Q025",
+    "Q029",
+    "Q036",
+    "Q037",
+    "Q038",
+    "Q042",
+    "Q046",
+    "Q047",
+    "Q049",
+    "Q050"
+  ],
+  "results_jsonl": "C:\\Users\\Admin\\Downloads\\chatty-main\\chatty-main\\evaluation\\benchmark_50_local\\results\\benchmark_50_results_20261203_114800.jsonl"
+}

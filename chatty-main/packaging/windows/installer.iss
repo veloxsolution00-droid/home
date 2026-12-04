@@ -15,6 +15,8 @@ OutputBaseFilename=RND2_Setup
 Compression=lzma2/ultra64
 SolidCompression=yes
 LZMAUseSeparateProcess=yes
+; Single-file RND2_Setup.exe is limited to 4 GB (requires Inno Setup >= 6.5.2).
+; If the full Ollama bundle pushes past 4 GB, set DiskSpanning=yes (emits .bin slices).
 DiskSpanning=no
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=lowest
@@ -38,6 +40,10 @@ Source: "..\..\bin\tesseract\*"; DestDir: "{app}\bin\tesseract"; Flags: ignoreve
 ;   models/embeddings/bge-small-en-v1.5-int8/* (~35 MB)
 Source: "..\..\models\embeddings\*"; DestDir: "{app}\models\embeddings"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\..\models\reranker\*"; DestDir: "{app}\models\reranker"; Flags: ignoreversion recursesubdirs createallsubdirs
+; Bundled Ollama runtime + pre-seeded qwen2.5:3b model (~3.5 GB) for fully offline
+; inference. Staged by scripts\stage_ollama_bundle.ps1 before packaging.
+; RND2.exe launches {app}\ollama\ollama.exe on 127.0.0.1:11500 at startup.
+Source: "..\..\packaging\ollama\*"; DestDir: "{app}\ollama"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Dirs]
 Name: "{app}\data\uploads"

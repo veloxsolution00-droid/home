@@ -1,0 +1,70 @@
+{
+  "timestamp": "20261203_101401",
+  "total_cases": 30,
+  "passed": 13,
+  "failed": 17,
+  "pass_rate": 0.4333,
+  "status_accuracy": 0.8333,
+  "term_accuracy": 0.4667,
+  "source_accuracy": 0.9667,
+  "citation_accuracy": 0.9,
+  "routing_accuracy": 0.9333,
+  "latency_seconds": {
+    "mean": 43.108,
+    "p50": 22.779,
+    "p95": 191.001,
+    "max": 246.606
+  },
+  "by_category": {
+    "document_factual": {
+      "total": 16,
+      "passed": 7,
+      "pass_rate": 0.4375
+    },
+    "document_numerical": {
+      "total": 8,
+      "passed": 4,
+      "pass_rate": 0.5
+    },
+    "multi_doc_comparison": {
+      "total": 2,
+      "passed": 0,
+      "pass_rate": 0.0
+    },
+    "calculation": {
+      "total": 2,
+      "passed": 2,
+      "pass_rate": 1.0
+    },
+    "abstention_missing": {
+      "total": 1,
+      "passed": 0,
+      "pass_rate": 0.0
+    },
+    "universal_general": {
+      "total": 1,
+      "passed": 0,
+      "pass_rate": 0.0
+    }
+  },
+  "failed_ids": [
+    "B019",
+    "B026",
+    "B035",
+    "B042",
+    "B060",
+    "B070",
+    "B072",
+    "B075",
+    "B077",
+    "B003",
+    "B030",
+    "B046",
+    "B064",
+    "B082",
+    "B084",
+    "B092",
+    "B097"
+  ],
+  "results_jsonl": "evaluation\\benchmark_30_local_results\\benchmark_100_results_20261203_101401.jsonl"
+}
