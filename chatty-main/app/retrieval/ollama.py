@@ -382,7 +382,7 @@ def validate_prompt_context_budget(prompt: str, system_prompt: str = "", max_out
         "output_tokens": out_tokens,
         "safety_tokens": safety_tokens,
         "estimated_total_tokens": total_reserved,
-        "within_budget": estimated_input_tokens + out_tokens <= ctx_limit,
+        "within_budget": total_reserved <= ctx_limit,
     }
 
 
@@ -955,10 +955,13 @@ def generate(prompt, num_predict=None, model=None, format=None, system_prompt=No
     options = build_generation_options(num_predict=cap, model_context_tokens=ctx_needed, base_url=base_url)
     budget = validate_prompt_context_budget(prompt, system_prompt or "", max_output_tokens=cap)
     if not budget["within_budget"]:
-        logger.warning(
-            "Prompt + output estimate (%d tokens) exceeds MODEL_CONTEXT_TOKENS=%d; remote Ollama may truncate.",
-            budget["estimated_input_tokens"] + budget["output_tokens"],
+        logger.error(
+            "Rejected prompt estimated at %d tokens (input + output + safety), above MODEL_CONTEXT_TOKENS=%d.",
+            budget["estimated_total_tokens"],
             ctx_needed,
+        )
+        raise OllamaUnavailableError(
+            "The prompt exceeds the configured model context budget. Reduce the evidence scope and retry."
         )
     if llm_backend == "llama_cpp":
         if bool(getattr(settings, "require_remote_ollama", True)):

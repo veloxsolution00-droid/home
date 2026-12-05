@@ -6,7 +6,8 @@ from app.retrieval import ollama
 
 def test_no_separate_verification_model_setting_and_programmatic_default():
     assert "verification_model" not in Settings.model_fields
-    assert settings.verify_answers is False
+    assert settings.verification_mode == "selective"
+    assert settings.verify_answers is None
 
 
 def test_ollama_status_requires_only_generation_and_embedding_models(monkeypatch):

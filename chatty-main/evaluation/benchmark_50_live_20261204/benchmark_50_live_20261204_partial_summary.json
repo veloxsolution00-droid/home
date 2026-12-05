@@ -1,0 +1,41 @@
+{
+  "run_status": "partial_stopped_for_low_available_ram",
+  "completed_cases": 9,
+  "total_cases": 50,
+  "completed_turns": 9,
+  "passed_cases": 3,
+  "failed_completed_cases": 6,
+  "pass_rate_completed_cases": 0.3333,
+  "benchmark_pass_is_heuristic": true,
+  "heuristic_definition": "status + must-include answer terms + expected source + citation-format validation + routing",
+  "latency_seconds": {
+    "mean": 118.814,
+    "median": 103.116,
+    "p95_nearest_rank": 338.082,
+    "max": 338.082
+  },
+  "answer_relevancy_bge_cosine_mean": 0.741166,
+  "answer_relevancy_is_correctness": false,
+  "expected_answer_group_coverage": 0.3333,
+  "expected_answer_groups_covered": 3,
+  "expected_answer_groups_total": 9,
+  "mean_llm_calls_per_turn": 1.222,
+  "total_llm_calls": 11,
+  "citation_format_validation_rate": 1.0,
+  "document_source_retrieval_mrr_mean": 0.6667,
+  "independent_claim_support_and_citation_precision_recall": "not measured; require independent human/judge labels",
+  "memory": {
+    "minimum_available_ram_observed_mb": 260,
+    "peak_llama_server_rss_observed_mb": 3324,
+    "measurement_note": "terminal spot checks during run, not continuous sampling; request diagnostic fields are also in CSV"
+  },
+  "stop_reason": "Stopped after Q009 at 260 MB available RAM to avoid paging pressure on the 8 GB host.",
+  "results_jsonl": "C:\\Users\\Admin\\Downloads\\chatty-main\\chatty-main\\evaluation\\benchmark_50_live_20261204\\results_final\\benchmark_50_results_20261204_120211.jsonl",
+  "results_csv": "C:\\Users\\Admin\\Downloads\\chatty-main\\chatty-main\\evaluation\\benchmark_50_live_20261204\\benchmark_50_live_20261204_partial.csv",
+  "limitations": [
+    "Only 9 of 50 cases completed; partial pass rate is not full-suite accuracy.",
+    "BGE cosine and required-term coverage are proxies, not semantic answer correctness.",
+    "The API's deterministic claim labels can be wrong; independent citation entailment was not assessed.",
+    "Several completed answers were served from cache; inspect per-row latency and cache_hit in raw JSONL."
+  ]
+}

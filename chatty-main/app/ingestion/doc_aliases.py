@@ -32,8 +32,8 @@ def extract_document_aliases(
     """Extract searchable document aliases, primary years, and uppercase acronyms.
 
     Works generically from front-matter text (cover pages / headers) and filename
-    so documents uploaded with opaque names (e.g. ``0AR29052026...pdf`` or
-    ``FINAL Annual Report.pdf``) still resolve accurately to their real titles.
+    so documents uploaded with opaque names still resolve accurately to their
+    real titles.
     """
     if isinstance(front_texts, str):
         sample = front_texts

@@ -1,0 +1,188 @@
+{
+  "benchmark_source": "Saved 2026-12-03 local run; retrospective analysis, not a fresh run",
+  "cases": 50,
+  "turns": 52,
+  "passed_cases": 30,
+  "failed_cases": 20,
+  "case_pass_rate": 0.6,
+  "turn_pass_rate": 0.6154,
+  "status_accuracy": 0.9038,
+  "expected_answer_term_group_pass_rate": 0.6346,
+  "expected_answer_group_coverage_mean": 0.5918,
+  "source_accuracy": 0.9038,
+  "citation_validation_pass_rate": 0.9615,
+  "routing_accuracy": 0.9423,
+  "answer_relevancy_proxy": {
+    "name": "BGE-small-en-v1.5 cosine(question, saved answer snippet)",
+    "mean": 0.786238,
+    "median": 0.832852,
+    "min": 0.342594,
+    "max": 0.948679,
+    "note": "Topical similarity proxy, not correctness or claim entailment; saved responses are truncated at 280 characters."
+  },
+  "latency_seconds": {
+    "mean": 83.502,
+    "median": 75.886,
+    "p95_linear": 147.012,
+    "max": 210.664
+  },
+  "by_category": {
+    "document_factual": {
+      "cases": 14,
+      "passed": 9,
+      "pass_rate": 0.6429
+    },
+    "document_numerical": {
+      "cases": 25,
+      "passed": 15,
+      "pass_rate": 0.6
+    },
+    "abstention_missing": {
+      "cases": 3,
+      "passed": 2,
+      "pass_rate": 0.6667
+    },
+    "calculation": {
+      "cases": 3,
+      "passed": 3,
+      "pass_rate": 1.0
+    },
+    "universal_general": {
+      "cases": 2,
+      "passed": 0,
+      "pass_rate": 0.0
+    },
+    "followup": {
+      "cases": 2,
+      "passed": 1,
+      "pass_rate": 0.5
+    },
+    "multi_doc_comparison": {
+      "cases": 1,
+      "passed": 0,
+      "pass_rate": 0.0
+    }
+  },
+  "failed_case_ids": [
+    "Q001",
+    "Q004",
+    "Q006",
+    "Q007",
+    "Q008",
+    "Q009",
+    "Q011",
+    "Q013",
+    "Q014",
+    "Q021",
+    "Q025",
+    "Q029",
+    "Q036",
+    "Q037",
+    "Q038",
+    "Q042",
+    "Q046",
+    "Q047",
+    "Q049",
+    "Q050"
+  ],
+  "fresh_run_service_status": {
+    "chat_api": "unavailable at 127.0.0.1:8000",
+    "ollama_api": "unavailable at 127.0.0.1:11434"
+  },
+  "suggestions": [
+    "Treat the 60% case pass rate and 63.46% expected-term pass rate as inadequate for production quality.",
+    "Fix entity and numeric retrieval/answer selection first; Q001 returned Rohit Jain although the benchmark expects Sanjay Malhotra, and its semantic relevance cosine is 0.884. This shows topical relevance is not factual correctness.",
+    "Universal routing failed both general-knowledge cases (0/2); test auto/general routing separately from document-only collection mode and make the selected mode explicit.",
+    "Latency is high: mean 83.5s, P95 147.0s, max 210.7s per turn. Collect stage timings from a fresh run before reducing context or retrieval quality.",
+    "Expand the benchmark: only two general-knowledge cases and one multi-document comparison do not establish universal-chat performance. Add representative unknown-document, table, cross-file, unanswerable, and ordinary general questions.",
+    "Keep document names and expected answers in test data only; production code should derive source identity from uploaded metadata and content."
+  ],
+  "not_measured": [
+    "fresh run on final code",
+    "independently judged answer correctness",
+    "claim-level evidence support",
+    "citation precision/recall",
+    "LLM calls",
+    "RAM"
+  ],
+  "csv_file": "evaluation/benchmark_50_analysis_20261203.csv",
+  "source_runner_summary": {
+    "timestamp": "20261203_114800",
+    "total_cases": 50,
+    "passed": 30,
+    "failed": 20,
+    "pass_rate": 0.6,
+    "total_turns": 52,
+    "status_accuracy": 0.9038,
+    "term_accuracy": 0.6346,
+    "source_accuracy": 0.9038,
+    "citation_accuracy": 0.9615,
+    "routing_accuracy": 0.9423,
+    "latency_seconds": {
+      "mean": 83.502,
+      "p50": 79.134,
+      "p95": 144.143,
+      "max": 210.664
+    },
+    "by_category": {
+      "document_factual": {
+        "total": 14,
+        "passed": 9,
+        "pass_rate": 0.6429
+      },
+      "document_numerical": {
+        "total": 25,
+        "passed": 15,
+        "pass_rate": 0.6
+      },
+      "abstention_missing": {
+        "total": 3,
+        "passed": 2,
+        "pass_rate": 0.6667
+      },
+      "calculation": {
+        "total": 3,
+        "passed": 3,
+        "pass_rate": 1.0
+      },
+      "universal_general": {
+        "total": 2,
+        "passed": 0,
+        "pass_rate": 0.0
+      },
+      "followup": {
+        "total": 2,
+        "passed": 1,
+        "pass_rate": 0.5
+      },
+      "multi_doc_comparison": {
+        "total": 1,
+        "passed": 0,
+        "pass_rate": 0.0
+      }
+    },
+    "failed_ids": [
+      "Q001",
+      "Q004",
+      "Q006",
+      "Q007",
+      "Q008",
+      "Q009",
+      "Q011",
+      "Q013",
+      "Q014",
+      "Q021",
+      "Q025",
+      "Q029",
+      "Q036",
+      "Q037",
+      "Q038",
+      "Q042",
+      "Q046",
+      "Q047",
+      "Q049",
+      "Q050"
+    ],
+    "results_jsonl": "C:\\Users\\Admin\\Downloads\\chatty-main\\chatty-main\\evaluation\\benchmark_50_local\\results\\benchmark_50_results_20261203_114800.jsonl"
+  }
+}

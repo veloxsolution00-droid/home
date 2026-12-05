@@ -1,0 +1,258 @@
+{
+  "evaluation": "retrieval_only; no LLM answer generation or answer correctness grade",
+  "dataset_cases": 100,
+  "retrieval_queries_completed": 102,
+  "retrieval_queries_with_gold_passages": 94,
+  "passage_recall_at_5": 0.6808510638297872,
+  "passage_recall_at_10": 0.7021276595744681,
+  "passage_precision_at_10": 0.07553191489361702,
+  "passage_mrr_at_10": 0.5878672745694022,
+  "retrieval_latency_seconds": {
+    "mean": 6.215038901960796,
+    "median": 6.045088600000099,
+    "p95_nearest_rank": 7.434228799999801,
+    "max": 17.347513600000184
+  },
+  "minimum_available_ram_mb": 409,
+  "stop_reason": null,
+  "by_category": {
+    "document_factual": {
+      "n": 14,
+      "recall_at_5": 0.75,
+      "recall_at_10": 0.75,
+      "mrr_at_10": 0.6666666666666666
+    },
+    "document_numerical": {
+      "n": 25,
+      "recall_at_5": 0.72,
+      "recall_at_10": 0.76,
+      "mrr_at_10": 0.6233333333333333
+    },
+    "followup": {
+      "n": 4,
+      "recall_at_5": 0.5,
+      "recall_at_10": 0.5,
+      "mrr_at_10": 0.375
+    },
+    "multi_doc_comparison": {
+      "n": 1,
+      "recall_at_5": 0.0,
+      "recall_at_10": 0.0,
+      "mrr_at_10": 0.0
+    },
+    "role_disambiguation": {
+      "n": 2,
+      "recall_at_5": 0.5,
+      "recall_at_10": 0.5,
+      "mrr_at_10": 0.125
+    },
+    "entity_list": {
+      "n": 3,
+      "recall_at_5": 0.3333333333333333,
+      "recall_at_10": 0.3333333333333333,
+      "mrr_at_10": 0.3333333333333333
+    },
+    "false_premise": {
+      "n": 1,
+      "recall_at_5": 1.0,
+      "recall_at_10": 1.0,
+      "mrr_at_10": 1.0
+    },
+    "numeric_period": {
+      "n": 2,
+      "recall_at_5": 1.0,
+      "recall_at_10": 1.0,
+      "mrr_at_10": 0.6
+    },
+    "financial_comparison": {
+      "n": 2,
+      "recall_at_5": 0.25,
+      "recall_at_10": 0.25,
+      "mrr_at_10": 0.25
+    },
+    "numeric_conflict": {
+      "n": 1,
+      "recall_at_5": 0.0,
+      "recall_at_10": 0.0,
+      "mrr_at_10": 0.0
+    },
+    "entity_date": {
+      "n": 1,
+      "recall_at_5": 0.0,
+      "recall_at_10": 1.0,
+      "mrr_at_10": 0.14285714285714285
+    },
+    "multi_document_comparison": {
+      "n": 4,
+      "recall_at_5": 0.0,
+      "recall_at_10": 0.0,
+      "mrr_at_10": 0.0
+    },
+    "exact_date_number": {
+      "n": 1,
+      "recall_at_5": 0.0,
+      "recall_at_10": 0.0,
+      "mrr_at_10": 0.0
+    },
+    "table_geography": {
+      "n": 2,
+      "recall_at_5": 0.5,
+      "recall_at_10": 0.5,
+      "mrr_at_10": 0.25
+    },
+    "numeric_precision": {
+      "n": 3,
+      "recall_at_5": 1.0,
+      "recall_at_10": 1.0,
+      "mrr_at_10": 0.5555555555555556
+    },
+    "numeric_table": {
+      "n": 3,
+      "recall_at_5": 0.6666666666666666,
+      "recall_at_10": 0.6666666666666666,
+      "mrr_at_10": 0.25
+    },
+    "cross_section_synthesis": {
+      "n": 1,
+      "recall_at_5": 0.5,
+      "recall_at_10": 0.5,
+      "mrr_at_10": 0.5
+    },
+    "multi_part": {
+      "n": 2,
+      "recall_at_5": 0.75,
+      "recall_at_10": 0.75,
+      "mrr_at_10": 1.0
+    },
+    "structured_overview": {
+      "n": 1,
+      "recall_at_5": 1.0,
+      "recall_at_10": 1.0,
+      "mrr_at_10": 1.0
+    },
+    "scope_disambiguation": {
+      "n": 1,
+      "recall_at_5": 1.0,
+      "recall_at_10": 1.0,
+      "mrr_at_10": 1.0
+    },
+    "numeric_structure": {
+      "n": 2,
+      "recall_at_5": 1.0,
+      "recall_at_10": 1.0,
+      "mrr_at_10": 1.0
+    },
+    "multi_hop": {
+      "n": 1,
+      "recall_at_5": 1.0,
+      "recall_at_10": 1.0,
+      "mrr_at_10": 1.0
+    },
+    "conceptual_retrieval": {
+      "n": 1,
+      "recall_at_5": 1.0,
+      "recall_at_10": 1.0,
+      "mrr_at_10": 0.3333333333333333
+    },
+    "document_overview": {
+      "n": 1,
+      "recall_at_5": 1.0,
+      "recall_at_10": 1.0,
+      "mrr_at_10": 1.0
+    },
+    "numeric_disambiguation": {
+      "n": 1,
+      "recall_at_5": 1.0,
+      "recall_at_10": 1.0,
+      "mrr_at_10": 1.0
+    },
+    "numeric_synthesis": {
+      "n": 1,
+      "recall_at_5": 1.0,
+      "recall_at_10": 1.0,
+      "mrr_at_10": 0.5
+    },
+    "trend_comparison": {
+      "n": 1,
+      "recall_at_5": 1.0,
+      "recall_at_10": 1.0,
+      "mrr_at_10": 1.0
+    },
+    "numeric_scope": {
+      "n": 1,
+      "recall_at_5": 1.0,
+      "recall_at_10": 1.0,
+      "mrr_at_10": 1.0
+    },
+    "trend_period": {
+      "n": 1,
+      "recall_at_5": 1.0,
+      "recall_at_10": 1.0,
+      "mrr_at_10": 1.0
+    },
+    "entity_fact": {
+      "n": 1,
+      "recall_at_5": 1.0,
+      "recall_at_10": 1.0,
+      "mrr_at_10": 1.0
+    },
+    "entity_numeric": {
+      "n": 1,
+      "recall_at_5": 1.0,
+      "recall_at_10": 1.0,
+      "mrr_at_10": 1.0
+    },
+    "false_precision": {
+      "n": 1,
+      "recall_at_5": 1.0,
+      "recall_at_10": 1.0,
+      "mrr_at_10": 1.0
+    },
+    "entity_location": {
+      "n": 1,
+      "recall_at_5": 1.0,
+      "recall_at_10": 1.0,
+      "mrr_at_10": 0.5
+    },
+    "multi_part_followup": {
+      "n": 1,
+      "recall_at_5": 1.0,
+      "recall_at_10": 1.0,
+      "mrr_at_10": 1.0
+    },
+    "date_precision": {
+      "n": 1,
+      "recall_at_5": 0.0,
+      "recall_at_10": 0.0,
+      "mrr_at_10": 0.0
+    },
+    "entity_relation": {
+      "n": 1,
+      "recall_at_5": 0.5,
+      "recall_at_10": 0.5,
+      "mrr_at_10": 1.0
+    },
+    "table_calculation": {
+      "n": 1,
+      "recall_at_5": 0.5,
+      "recall_at_10": 0.5,
+      "mrr_at_10": 1.0
+    },
+    "table_payment": {
+      "n": 1,
+      "recall_at_5": 1.0,
+      "recall_at_10": 1.0,
+      "mrr_at_10": 1.0
+    },
+    "legal_form_structure": {
+      "n": 1,
+      "recall_at_5": 1.0,
+      "recall_at_10": 1.0,
+      "mrr_at_10": 1.0
+    }
+  },
+  "answer_correctness": "not measured in retrieval-only run",
+  "citation_support": "not measured; requires generated answers and independent claim-level review",
+  "abstention_accuracy": "not measured in retrieval-only run",
+  "csv": "C:\\Users\\Admin\\Downloads\\chatty-main\\chatty-main\\evaluation\\rag_scenarios_100_20261205_results\\retrieval_100_20261205_121634.csv"
+}

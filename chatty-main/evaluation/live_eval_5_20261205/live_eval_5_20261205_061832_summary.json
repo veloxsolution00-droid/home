@@ -1,0 +1,21 @@
+{
+  "requested_questions": 5,
+  "completed_questions": 5,
+  "completed_turns": 5,
+  "stop_reason": null,
+  "status_accuracy": 0.6,
+  "heuristic_pass_rate": 0.4,
+  "heuristic_definition": "status + expected answer term groups + source filename + citation-format validity; not semantic accuracy",
+  "mean_llm_calls_per_question": 2.4,
+  "total_llm_calls": 12,
+  "latency_seconds": {
+    "mean": 138.53220000000002,
+    "median": 103.41,
+    "max": 239.846
+  },
+  "minimum_available_ram_mb": 312.8,
+  "answer_accuracy_and_claim_citation_support": "pending independent manual review in CSV",
+  "csv": "C:\\Users\\Admin\\Downloads\\chatty-main\\chatty-main\\evaluation\\live_eval_5_20261205\\live_eval_5_20261205_061832.csv",
+  "raw_jsonl": "C:\\Users\\Admin\\Downloads\\chatty-main\\chatty-main\\evaluation\\live_eval_5_20261205\\live_eval_5_20261205_061832.jsonl",
+  "memory_samples_csv": "C:\\Users\\Admin\\Downloads\\chatty-main\\chatty-main\\evaluation\\live_eval_5_20261205\\live_eval_5_20261205_061832_memory.csv"
+}

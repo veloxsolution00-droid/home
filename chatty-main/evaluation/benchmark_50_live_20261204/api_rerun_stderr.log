@@ -1,0 +1,100 @@
+INFO:     Started server process [8028]
+INFO:     Waiting for application startup.
+2026-12-04 17:31:24,167 INFO app.retrieval.onnx_embedder ONNX embedder initialized offline (3 threads, dim=384, 0.56s): C:\Users\Admin\Downloads\chatty-main\chatty-main\models\embeddings\bge-small-en-v1.5-int8\model_quantized.onnx
+2026-12-04 17:31:56,562 INFO app.main Startup reconciliation complete: 0 event(s)
+2026-12-04 17:31:56,571 WARNING app.main ALLOW_LAN_ACCESS=true without API_ACCESS_TOKEN; set API_ACCESS_TOKEN in .env for authenticated LAN sharing.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:8000 (Press CTRL+C to quit)
+2026-12-04 17:31:56,603 INFO app.main ONNX embedder pre-warmed offline: C:\Users\Admin\Downloads\chatty-main\chatty-main\models\embeddings\bge-small-en-v1.5-int8
+2026-12-04 17:31:59,421 INFO app.retrieval.onnx_reranker ONNX reranker loaded offline (3 threads): C:\Users\Admin\Downloads\chatty-main\chatty-main\models\reranker\bge-reranker-base-int8\model_quantized.onnx
+2026-12-04 17:31:59,438 INFO app.main ONNX BGE reranker pre-warmed offline: C:\Users\Admin\Downloads\chatty-main\chatty-main\models\reranker\bge-reranker-base-int8
+2026-12-04 17:31:59,452 INFO app.retrieval.ollama Ollama inference slot acquired: operation=generation queue_wait_seconds=0.000
+2026-12-04 17:32:16,945 INFO app.retrieval.ollama Ollama HTTP request finished: base_url=http://127.0.0.1:11434 model=qwen2.5:3b endpoint=/api/generate elapsed_seconds=17.492
+2026-12-04 17:32:16,955 INFO app.main Local PC Ollama model warmed: endpoint=http://127.0.0.1:11434 model=qwen2.5:3b gpu_status=unknown
+2026-12-04 17:32:19,874 INFO app.retrieval.ollama Ollama inference slot acquired: operation=embedding queue_wait_seconds=0.000
+2026-12-04 17:32:20,621 INFO app.retrieval.ollama Ollama inference slot acquired: operation=generation queue_wait_seconds=0.000
+2026-12-04 17:34:00,569 INFO app.retrieval.ollama Ollama HTTP request finished: base_url=http://127.0.0.1:11434 model=qwen2.5:3b endpoint=/api/generate elapsed_seconds=99.947
+2026-12-04 17:34:06,346 INFO app.retrieval.ollama Ollama inference slot acquired: operation=embedding queue_wait_seconds=0.000
+2026-12-04 17:34:06,625 INFO app.retrieval.ollama Ollama inference slot acquired: operation=generation queue_wait_seconds=0.000
+2026-12-04 17:35:43,732 INFO app.retrieval.ollama Ollama HTTP request finished: base_url=http://127.0.0.1:11434 model=qwen2.5:3b endpoint=/api/generate elapsed_seconds=97.105
+2026-12-04 17:35:47,152 INFO app.retrieval.ollama Ollama inference slot acquired: operation=embedding queue_wait_seconds=0.000
+2026-12-04 17:35:47,383 WARNING app.retrieval.ollama Prompt + output estimate (5462 tokens) exceeds MODEL_CONTEXT_TOKENS=5120; remote Ollama may truncate.
+2026-12-04 17:35:47,383 INFO app.retrieval.ollama Ollama inference slot acquired: operation=generation queue_wait_seconds=0.000
+2026-12-04 17:37:27,178 INFO app.retrieval.ollama Ollama HTTP request finished: base_url=http://127.0.0.1:11434 model=qwen2.5:3b endpoint=/api/generate elapsed_seconds=99.792
+2026-12-04 17:37:28,720 INFO app.retrieval.ollama Ollama inference slot acquired: operation=embedding queue_wait_seconds=0.000
+2026-12-04 17:37:28,954 WARNING app.retrieval.ollama Prompt + output estimate (5435 tokens) exceeds MODEL_CONTEXT_TOKENS=5120; remote Ollama may truncate.
+2026-12-04 17:37:28,954 INFO app.retrieval.ollama Ollama inference slot acquired: operation=generation queue_wait_seconds=0.000
+2026-12-04 17:39:17,562 INFO app.retrieval.ollama Ollama HTTP request finished: base_url=http://127.0.0.1:11434 model=qwen2.5:3b endpoint=/api/generate elapsed_seconds=108.605
+2026-12-04 17:39:18,391 INFO app.retrieval.ollama Ollama inference slot acquired: operation=embedding queue_wait_seconds=0.000
+2026-12-04 17:39:20,487 INFO app.retrieval.store Dense retrieval: owner=local candidates=90 returned=90
+2026-12-04 17:39:22,453 INFO app.retrieval.store Keyword retrieval: owner=local candidates=165
+2026-12-04 17:39:22,586 INFO app.retrieval.store Hybrid retrieval: owner=local dense_candidates=90 keyword_candidates=165 returned=175
+2026-12-04 17:39:22,617 INFO app.retrieval.ollama Ollama inference slot acquired: operation=embedding queue_wait_seconds=0.000
+2026-12-04 17:39:22,713 INFO app.retrieval.store Dense retrieval: owner=local candidates=90 returned=90
+2026-12-04 17:39:22,921 INFO app.retrieval.store Keyword retrieval: owner=local candidates=122
+2026-12-04 17:39:23,053 INFO app.retrieval.store Hybrid retrieval: owner=local dense_candidates=90 keyword_candidates=122 returned=147
+2026-12-04 17:39:23,187 INFO app.retrieval.store Dense retrieval: owner=local candidates=90 returned=90
+2026-12-04 17:39:23,507 INFO app.retrieval.store Keyword retrieval: owner=local candidates=165
+2026-12-04 17:39:23,643 INFO app.retrieval.store Hybrid retrieval: owner=local dense_candidates=90 keyword_candidates=165 returned=175
+2026-12-04 17:39:23,720 INFO app.retrieval.store Dense retrieval: owner=local candidates=90 returned=90
+2026-12-04 17:39:23,942 INFO app.retrieval.store Keyword retrieval: owner=local candidates=122
+2026-12-04 17:39:24,071 INFO app.retrieval.store Hybrid retrieval: owner=local dense_candidates=90 keyword_candidates=122 returned=147
+2026-12-04 17:39:24,183 INFO app.retrieval.ollama Ollama inference slot acquired: operation=reranking queue_wait_seconds=0.000
+2026-12-04 17:39:31,182 WARNING app.retrieval.ollama Prompt + output estimate (5676 tokens) exceeds MODEL_CONTEXT_TOKENS=5120; remote Ollama may truncate.
+2026-12-04 17:39:31,183 INFO app.retrieval.ollama Ollama inference slot acquired: operation=generation queue_wait_seconds=0.000
+2026-12-04 17:41:26,243 INFO app.retrieval.ollama Ollama HTTP request finished: base_url=http://127.0.0.1:11434 model=qwen2.5:3b endpoint=/api/generate elapsed_seconds=115.059
+2026-12-04 17:41:26,270 INFO app.retrieval.ollama Ollama inference slot acquired: operation=generation queue_wait_seconds=0.000
+2026-12-04 17:42:27,149 INFO app.retrieval.ollama Ollama HTTP request finished: base_url=http://127.0.0.1:11434 model=qwen2.5:3b endpoint=/api/generate elapsed_seconds=60.879
+2026-12-04 17:42:27,151 WARNING app.retrieval.ollama Prompt + output estimate (5931 tokens) exceeds MODEL_CONTEXT_TOKENS=5120; remote Ollama may truncate.
+2026-12-04 17:42:27,151 INFO app.retrieval.ollama Ollama inference slot acquired: operation=generation queue_wait_seconds=0.000
+2026-12-04 17:44:22,663 INFO app.retrieval.ollama Ollama HTTP request finished: base_url=http://127.0.0.1:11434 model=qwen2.5:3b endpoint=/api/generate elapsed_seconds=115.510
+2026-12-04 17:44:23,402 INFO app.retrieval.ollama Ollama inference slot acquired: operation=embedding queue_wait_seconds=0.000
+2026-12-04 17:44:23,559 INFO app.retrieval.store Dense retrieval: owner=local candidates=90 returned=90
+2026-12-04 17:44:23,869 INFO app.retrieval.store Keyword retrieval: owner=local candidates=135
+2026-12-04 17:44:23,986 INFO app.retrieval.store Hybrid retrieval: owner=local dense_candidates=90 keyword_candidates=135 returned=158
+2026-12-04 17:44:24,018 INFO app.retrieval.ollama Ollama inference slot acquired: operation=embedding queue_wait_seconds=0.000
+2026-12-04 17:44:24,110 INFO app.retrieval.store Dense retrieval: owner=local candidates=90 returned=90
+2026-12-04 17:44:24,352 INFO app.retrieval.store Keyword retrieval: owner=local candidates=133
+2026-12-04 17:44:24,486 INFO app.retrieval.store Hybrid retrieval: owner=local dense_candidates=90 keyword_candidates=133 returned=158
+2026-12-04 17:44:24,616 INFO app.retrieval.store Dense retrieval: owner=local candidates=90 returned=90
+2026-12-04 17:44:24,874 INFO app.retrieval.store Keyword retrieval: owner=local candidates=135
+2026-12-04 17:44:25,011 INFO app.retrieval.store Hybrid retrieval: owner=local dense_candidates=90 keyword_candidates=135 returned=158
+2026-12-04 17:44:25,086 INFO app.retrieval.store Dense retrieval: owner=local candidates=90 returned=90
+2026-12-04 17:44:25,340 INFO app.retrieval.store Keyword retrieval: owner=local candidates=133
+2026-12-04 17:44:25,472 INFO app.retrieval.store Hybrid retrieval: owner=local dense_candidates=90 keyword_candidates=133 returned=158
+2026-12-04 17:44:25,586 INFO app.retrieval.ollama Ollama inference slot acquired: operation=reranking queue_wait_seconds=0.000
+2026-12-04 17:44:31,643 INFO app.retrieval.ollama Ollama inference slot acquired: operation=generation queue_wait_seconds=0.000
+2026-12-04 17:46:04,382 INFO app.retrieval.ollama Ollama HTTP request finished: base_url=http://127.0.0.1:11434 model=qwen2.5:3b endpoint=/api/generate elapsed_seconds=92.738
+2026-12-04 17:46:04,409 INFO app.retrieval.ollama Ollama inference slot acquired: operation=generation queue_wait_seconds=0.000
+2026-12-04 17:46:29,104 INFO app.retrieval.ollama Ollama HTTP request finished: base_url=http://127.0.0.1:11434 model=qwen2.5:3b endpoint=/api/generate elapsed_seconds=24.694
+2026-12-04 17:46:29,105 WARNING app.retrieval.ollama Prompt + output estimate (5349 tokens) exceeds MODEL_CONTEXT_TOKENS=5120; remote Ollama may truncate.
+2026-12-04 17:46:29,106 INFO app.retrieval.ollama Ollama inference slot acquired: operation=generation queue_wait_seconds=0.000
+2026-12-04 17:48:43,197 INFO app.retrieval.ollama Ollama HTTP request finished: base_url=http://127.0.0.1:11434 model=qwen2.5:3b endpoint=/api/generate elapsed_seconds=134.091
+2026-12-04 17:48:43,219 WARNING app.retrieval.ollama Prompt + output estimate (5383 tokens) exceeds MODEL_CONTEXT_TOKENS=5120; remote Ollama may truncate.
+2026-12-04 17:48:43,221 INFO app.retrieval.ollama Ollama inference slot acquired: operation=generation queue_wait_seconds=0.000
+2026-12-04 17:50:00,759 INFO app.retrieval.ollama Ollama HTTP request finished: base_url=http://127.0.0.1:11434 model=qwen2.5:3b endpoint=/api/generate elapsed_seconds=77.538
+2026-12-04 17:50:01,702 INFO app.retrieval.ollama Ollama inference slot acquired: operation=embedding queue_wait_seconds=0.000
+2026-12-04 17:50:04,417 INFO app.retrieval.store Dense retrieval: owner=local candidates=90 returned=90
+2026-12-04 17:50:06,337 INFO app.retrieval.store Keyword retrieval: owner=local candidates=165
+2026-12-04 17:50:06,465 INFO app.retrieval.store Hybrid retrieval: owner=local dense_candidates=90 keyword_candidates=165 returned=174
+2026-12-04 17:50:06,483 INFO app.retrieval.ollama Ollama inference slot acquired: operation=embedding queue_wait_seconds=0.000
+2026-12-04 17:50:06,622 INFO app.retrieval.store Dense retrieval: owner=local candidates=90 returned=90
+2026-12-04 17:50:06,865 INFO app.retrieval.store Keyword retrieval: owner=local candidates=145
+2026-12-04 17:50:07,140 INFO app.retrieval.store Hybrid retrieval: owner=local dense_candidates=90 keyword_candidates=145 returned=158
+2026-12-04 17:50:07,274 INFO app.retrieval.store Dense retrieval: owner=local candidates=90 returned=90
+2026-12-04 17:50:07,592 INFO app.retrieval.store Keyword retrieval: owner=local candidates=165
+2026-12-04 17:50:07,719 INFO app.retrieval.store Hybrid retrieval: owner=local dense_candidates=90 keyword_candidates=165 returned=174
+2026-12-04 17:50:07,813 INFO app.retrieval.store Dense retrieval: owner=local candidates=90 returned=90
+2026-12-04 17:50:08,625 INFO app.retrieval.store Keyword retrieval: owner=local candidates=145
+2026-12-04 17:50:08,860 INFO app.retrieval.store Hybrid retrieval: owner=local dense_candidates=90 keyword_candidates=145 returned=158
+2026-12-04 17:50:08,980 INFO app.retrieval.ollama Ollama inference slot acquired: operation=reranking queue_wait_seconds=0.000
+2026-12-04 17:50:15,165 WARNING app.retrieval.ollama Prompt + output estimate (5738 tokens) exceeds MODEL_CONTEXT_TOKENS=5120; remote Ollama may truncate.
+2026-12-04 17:50:15,165 INFO app.retrieval.ollama Ollama inference slot acquired: operation=generation queue_wait_seconds=0.000
+2026-12-04 17:52:09,127 INFO app.retrieval.ollama Ollama HTTP request finished: base_url=http://127.0.0.1:11434 model=qwen2.5:3b endpoint=/api/generate elapsed_seconds=113.959
+2026-12-04 17:52:09,145 INFO app.retrieval.ollama Ollama inference slot acquired: operation=generation queue_wait_seconds=0.000
+2026-12-04 17:52:33,499 INFO app.retrieval.ollama Ollama HTTP request finished: base_url=http://127.0.0.1:11434 model=qwen2.5:3b endpoint=/api/generate elapsed_seconds=24.346
+2026-12-04 17:52:33,500 WARNING app.retrieval.ollama Prompt + output estimate (5993 tokens) exceeds MODEL_CONTEXT_TOKENS=5120; remote Ollama may truncate.
+2026-12-04 17:52:33,502 INFO app.retrieval.ollama Ollama inference slot acquired: operation=generation queue_wait_seconds=0.000
+2026-12-04 17:54:37,788 INFO app.retrieval.ollama Ollama HTTP request finished: base_url=http://127.0.0.1:11434 model=qwen2.5:3b endpoint=/api/generate elapsed_seconds=124.285
+2026-12-04 17:54:37,800 INFO app.retrieval.ollama Ollama inference slot acquired: operation=generation queue_wait_seconds=0.000
+2026-12-04 17:54:45,465 INFO app.retrieval.ollama Ollama HTTP request finished: base_url=http://127.0.0.1:11434 model=qwen2.5:3b endpoint=/api/generate elapsed_seconds=7.663

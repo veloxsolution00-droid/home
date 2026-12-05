@@ -156,6 +156,40 @@ def test_verifier_can_be_disabled(monkeypatch):
     assert chat._verify_answer("question", "evidence", "draft")
 
 
+def test_verification_mode_defaults_to_selective_and_preserves_legacy_switch(monkeypatch):
+    import sys, types
+    monkeypatch.setitem(sys.modules, "chromadb", types.ModuleType("chromadb"))
+    import app.rag.chat as chat
+    monkeypatch.setattr(chat.settings, "verify_answers", None)
+    monkeypatch.setattr(chat.settings, "verification_mode", "selective")
+    assert chat._verification_mode() == "selective"
+    monkeypatch.setattr(chat.settings, "verify_answers", True)
+    assert chat._verification_mode() == "always"
+    monkeypatch.setattr(chat.settings, "verify_answers", False)
+    assert chat._verification_mode() == "off"
+
+
+def test_selective_verification_flags_conflicts_and_skips_exact_extracts(monkeypatch):
+    import sys, types
+    monkeypatch.setitem(sys.modules, "chromadb", types.ModuleType("chromadb"))
+    import app.rag.chat as chat
+    monkeypatch.setattr(chat.settings, "verify_answers", None)
+    monkeypatch.setattr(chat.settings, "verification_mode", "selective")
+    passage = "The policy allows employees five days of leave each year."
+    hits = [{"text": passage}]
+    draft = f'"{passage}" [1]'
+    exact = chat._should_run_llm_verification(
+        "What leave does the policy allow?", "factual", "[1] policy.pdf:\n" + passage,
+        draft, hits, [], {"selected_draft": "extractive_generation_fallback"}, [],
+    )
+    assert exact == (False, "exact_passage_extract")
+    conflict = chat._should_run_llm_verification(
+        "What leave?", "factual", "", "Employees get five days [1].", hits, [], {},
+        [{"type": "conflict"}],
+    )
+    assert conflict == (True, "conflicting_sources")
+
+
 def test_question_classifier_routes_scenario_and_calculation_prompts(monkeypatch):
     import sys, types
     monkeypatch.setitem(sys.modules, "chromadb", types.ModuleType("chromadb"))

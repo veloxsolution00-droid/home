@@ -1,0 +1,38 @@
+{
+  "status": "partial_benchmark_stopped_for_low_memory",
+  "completed_cases": 3,
+  "completed_turns": 3,
+  "total_cases": 50,
+  "pass_rate_completed_cases": 0.6667,
+  "completed_case_ids": [
+    "Q001",
+    "Q002",
+    "Q003"
+  ],
+  "latency_seconds": {
+    "mean": 183.281,
+    "median": 104.325,
+    "max": 437.178
+  },
+  "answer_relevancy_bge_cosine_mean": 0.858734,
+  "expected_answer_group_coverage_mean": 0.6667,
+  "mean_llm_calls": 2.0,
+  "document_source_retrieval_mrr": 1.0,
+  "memory_samples": 104,
+  "minimum_system_available_ram_mb": 199.41,
+  "peak_llama_server_rss_mb": 2713.27,
+  "fresh_full_50_case_metrics": null,
+  "stop_reason": "System available RAM fell to approximately 172 MB during inference. Stopped to avoid paging/system freeze.",
+  "limitations": [
+    "Only three cases completed. Do not interpret partial pass rate as 50-case benchmark accuracy.",
+    "Q001 was a cache hit from the harness attempt; its latency is not a cold query measurement.",
+    "BGE cosine indicates topical relevance, not factual correctness.",
+    "App request-level Ollama RSS undercounts llama-server; memory_samples.csv records the actual llama-server process.",
+    "Independent answer correctness and claim citation entailment require a human/independent judge."
+  ],
+  "files": {
+    "csv": "evaluation\\benchmark_50_live_20261204\\benchmark_50_live_partial.csv",
+    "memory_samples": "evaluation/benchmark_50_live_20261204/memory_samples.csv",
+    "raw_partial_jsonl": "evaluation\\benchmark_50_live_20261204\\results\\benchmark_50_results_20261204_104035.jsonl"
+  }
+}

@@ -1,5 +1,5 @@
 """Unit tests for structured claim extraction and provenance verification."""
-from app.rag.verification import extract_structured_claims
+from app.rag.verification import enforce_claim_grounding, extract_structured_claims
 
 
 def test_extract_structured_claims_supported_factual():
@@ -65,3 +65,50 @@ def test_extract_structured_claims_flags_unsupported_numeric_claim():
     assert len(claims) == 1
     assert claims[0]["status"] == "unsupported"
     assert claims[0]["reason"] == "unsupported_numeric_claim"
+
+
+def test_who_role_answer_is_rejected_when_cited_person_has_a_different_role():
+    question = "Who is the Governor of the Reserve Bank of India named in the annual report?"
+    cited_text = (
+        "Annual Report. Shri Rohit Jain assumed office on May 4, 2026. "
+        "Shri Rohit Jain sought voluntary retirement to take up the position of Deputy Governor."
+    )
+    draft = "The Governor named in the annual report is Shri Rohit Jain [1]."
+    sources = [{"evidence_id": "page_182", "filename": "annual-report.pdf", "text": cited_text}]
+
+    claims = extract_structured_claims(question, "", draft, sources=sources)
+    assert claims[0]["status"] == "unsupported"
+    assert claims[0]["reason"] == "unsupported_role_relationship"
+    assert claims[0]["role_relation_check"] == {
+        "role": "governor", "entity": "Rohit Jain", "supported": False
+    }
+
+    enforced = enforce_claim_grounding(question, "", draft, sources=sources)
+    assert enforced["all_rejected"] is True
+    assert enforced["answer"] == ""
+
+
+def test_who_role_answer_accepts_explicit_role_name_pair_and_requested_qualifier():
+    question = "Who is the Governor of the Reserve Bank of India?"
+    evidence = (
+        "GOVERNOR\nSanjay Malhotra\nDEPUTY GOVERNORS\n"
+        "Swaminathan J.\nPoonam Gupta\nShirish Chandra Murmu\nRohit Jain"
+    )
+    claims = extract_structured_claims(
+        question,
+        "",
+        "The Governor is Shri Sanjay Malhotra [1].",
+        sources=[{"evidence_id": "page_7", "text": evidence}],
+    )
+    assert claims[0]["status"] == "supported"
+    assert claims[0]["role_relation_check"] == {
+        "role": "governor", "entity": "Sanjay Malhotra", "supported": True
+    }
+
+    deputy_claim = extract_structured_claims(
+        "Who is the Deputy Governor?",
+        "",
+        "Rohit Jain is the Deputy Governor [1].",
+        sources=[{"evidence_id": "page_182", "text": "Rohit Jain assumed office as Deputy Governor."}],
+    )
+    assert deputy_claim[0]["status"] == "supported"

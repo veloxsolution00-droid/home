@@ -199,6 +199,33 @@ def test_multiple_facts_use_multiple_chunks(monkeypatch):
     assert len(state["calls"]) == 1
 
 
+def test_off_topic_verbatim_passages_are_not_used_as_fallbacks():
+    from app.rag.chat import _question_anchored_extractive_answer
+
+    cases = [
+        (
+            "Who is the project manager named in the annual progress report 2025-26?",
+            "ANNUAL PROGRESS REPORT 2025-26 190 by the Research Team",
+        ),
+        (
+            "Which section of the systems engineering handbook discusses breeding tropical fish?",
+            "260 SYSTEMS ENGINEERING HANDBOOK References Cited This appendix contains references cited in the sections of the handbook",
+        ),
+    ]
+    for question, passage in cases:
+        assert _question_anchored_extractive_answer(question, [{"text": passage}]) is None
+
+
+def test_period_comparison_variants_keep_the_shared_subject():
+    from app.rag.chat import _period_specific_query_variants
+
+    question = "Compare the number of U.S. patents PDF Solutions reported at the end of 2024 and at the end of 2025."
+    variants = _period_specific_query_variants(question)
+    assert len(variants) == 2
+    assert "patents PDF Solutions reported 2024" in variants[0]
+    assert "patents PDF Solutions reported 2025" in variants[1]
+
+
 # 11. Contradictory evidence: heuristic flags it, prompt warns, answer cites both.
 def test_conflicting_evidence_cites_both_sides(monkeypatch):
     chunks = [

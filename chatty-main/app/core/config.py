@@ -407,7 +407,7 @@ class Settings(BaseSettings):
     # This is separate from TIMEOUT, which only bounds the HTTP request itself.
     inference_queue_timeout_seconds: float = 30.0
 
-    tesseract_cmd: str = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
+    tesseract_cmd: str = "tesseract"
     # Matches OCR_ENABLED in .env. Image-only pages are common in the supported
     # corpus, so OCR is on by default; set tesseract_cmd (or put Tesseract on
     # PATH) in environments where the binary is not installed at the .env path.
@@ -435,10 +435,10 @@ class Settings(BaseSettings):
     context_safety_tokens: int = 400
     context_chars_per_token: float = 2.6
 
-    # Programmatic evidence/citation/numeric checks are the default.
-    # Optional LLM verification is off to avoid a second inference pass on
-    # low-memory client machines. If enabled, it reuses generation_model.
-    verify_answers: bool = False
+    # Selective verification keeps the single-model verifier for risky drafts.
+    # VERIFY_ANSWERS remains a legacy override: true=always, false=off.
+    verification_mode: str = "selective"
+    verify_answers: bool | None = None
     llm_query_understanding_enabled: bool = False
     query_understanding_max_tokens: int = 120
 
@@ -569,6 +569,9 @@ class Settings(BaseSettings):
         cpu_cap = max(2, int(os.cpu_count() or 4))
         self.llm_threads = max(1, min(int(self.llm_threads or 3), cpu_cap))
         self.onnx_threads = max(1, min(int(self.onnx_threads or 3), cpu_cap))
+        self.verification_mode = str(self.verification_mode or "selective").strip().lower()
+        if self.verification_mode not in {"off", "selective", "always"}:
+            raise ValueError("VERIFICATION_MODE must be off, selective, or always.")
         self.ingestion_workers = max(1, min(int(self.ingestion_workers or 2), max(2, cpu_cap // 2)))
         thread_str = str(self.onnx_threads)
         for env_key in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):

@@ -45,6 +45,30 @@ _FILENAME_IN_TEXT_RE = re.compile(
 _EXPLICIT_PAGE_RE = re.compile(r"\b(?:page|pp?\.)\s*(\d+)\b", re.I)
 _YEAR_OR_PERIOD_RE = re.compile(r"\b(?:FY\s*)?((?:1[5-9]\d{2}|20\d{2}))\b", re.I)
 
+# For direct "who is/was the <role>" questions, lexical overlap alone is not
+# enough: a passage mentioning the same person as a deputy/vice role must not
+# support an answer that assigns the unqualified role. These are grammatical
+# qualifiers, not document or entity names.
+_WHO_ROLE_RE = re.compile(
+    r"\bwho\s+(?:is|was|became|serves\s+as|served\s+as)\s+(?:the|a|an)\s+"
+    r"(?P<role>[^,?.;]+?)(?=\s+(?:of|for|at|in|on|from|named|listed|according|during|as\s+of)\b|[?.!,;]|$)",
+    re.I,
+)
+_ROLE_LEADING_MODIFIERS = frozenset({"current", "present", "incumbent", "then", "new", "newly"})
+_ROLE_QUALIFIERS = (
+    "deputy", "vice", "assistant", "associate", "acting", "interim", "former",
+    "joint", "additional", "alternate", "substitute", "temporary", "provisional", "co",
+)
+_ANSWER_NAME_RE = re.compile(
+    r"\b(?:[A-Z][A-Za-z'’.-]*)(?:\s+(?:[A-Z][A-Za-z'’.-]*)){1,3}\b"
+)
+_NAME_HONORIFICS = frozenset({"mr", "mrs", "ms", "miss", "dr", "prof", "shri", "sri", "sir"})
+_NON_PERSON_NAME_WORDS = frozenset({
+    "the", "a", "an", "governor", "president", "minister", "deputy", "vice",
+    "chief", "executive", "officer", "chair", "chairman", "chairperson", "director",
+    "reserve", "bank", "annual", "report", "fiscal", "financial", "company",
+})
+
 PROVENANCE_DOCUMENT = "document_supported"
 PROVENANCE_GENERAL = "general_knowledge"
 PROVENANCE_INTERPRETATION = "model_interpretation"
@@ -209,6 +233,85 @@ def _claim_terms(text: str) -> set[str]:
     }
 
 
+def _asked_person_role(question: str) -> str | None:
+    """Return a clear role phrase from a direct who-is/was question, if present."""
+    match = _WHO_ROLE_RE.search(question or "")
+    if not match:
+        return None
+    words = re.findall(r"[A-Za-z]+", match.group("role").casefold())
+    while words and words[0] in _ROLE_LEADING_MODIFIERS:
+        words.pop(0)
+    role = " ".join(words)
+    if not role or role in {"person", "individual", "someone", "anyone", "somebody"}:
+        return None
+    if role in {"responsible", "available", "eligible", "required", "able", "involved", "known"}:
+        return None
+    # A very long noun phrase is unlikely to be a single role. Leaving it
+    # unchecked is safer than guessing which part of it is the role head.
+    if len(words) > 5:
+        return None
+    return role
+
+
+def _answer_person_names(answer: str, question: str, role: str) -> list[str]:
+    """Find likely proper-name answers, excluding names already supplied by the question."""
+    question_low = (question or "").casefold()
+    answer_clean = re.sub(r"\[[^\]\n]*\]", " ", answer or "")
+    found: list[tuple[int, str]] = []
+    for match in _ANSWER_NAME_RE.finditer(answer_clean):
+        words = match.group().split()
+        while words and words[0].casefold().rstrip(".") in _NAME_HONORIFICS:
+            words.pop(0)
+        words = [word for word in words if word.casefold().rstrip(".") not in _NON_PERSON_NAME_WORDS]
+        if not words:
+            continue
+        name = " ".join(words).strip(" .,'’-")
+        if not name or name.casefold() in question_low or name.casefold() == role:
+            continue
+        if name.casefold() not in {old.casefold() for _, old in found}:
+            found.append((match.start(), name))
+
+    # When the answer repeats the role, use the nearest name as the role's
+    # asserted value. Otherwise a concise "X Y [1]" answer is also supported.
+    role_match = re.search(rf"(?<!\w){re.escape(role)}(?:s)?(?!\w)", answer_clean, re.I)
+    if role_match and found:
+        found.sort(key=lambda pair: min(abs(pair[0] - role_match.start()), abs(pair[0] - role_match.end())))
+    return [name for _, name in found]
+
+
+def _role_link_supported(role: str, entity: str, cited_text: str, *, max_distance: int = 100) -> bool:
+    """Require the cited text to link the answer name to the requested, unqualified role."""
+    role_words = role.split()
+    if not role_words:
+        return True
+    role_pattern = r"\s+".join(re.escape(word) for word in role_words)
+    if role_words[-1].endswith("s"):
+        plural = role_pattern
+    else:
+        plural = role_pattern + r"s?"
+    role_re = re.compile(
+        r"(?<!\w)(?:(?P<qualifier>" + "|".join(map(re.escape, _ROLE_QUALIFIERS))
+        + r")\s+)?(?P<role>" + plural + r")(?!\w)",
+        re.I,
+    )
+    text = str(cited_text or "")
+    entity_re = re.compile(rf"(?<!\w){re.escape(entity)}(?!\w)", re.I)
+    qualifier_is_requested = bool(role_words and role_words[0] in _ROLE_QUALIFIERS)
+    for entity_match in entity_re.finditer(text):
+        left = max(0, entity_match.start() - max_distance)
+        right = min(len(text), entity_match.end() + max_distance)
+        nearby = text[left:right]
+        entity_offset = entity_match.start() - left
+        for role_match in role_re.finditer(nearby):
+            distance = min(abs(role_match.start() - entity_offset), abs(role_match.end() - entity_offset))
+            if distance > max_distance:
+                continue
+            if role_match.group("qualifier") and not qualifier_is_requested:
+                continue
+            return True
+    return False
+
+
 def extract_structured_claims(
     question: str,
     evidence: str,
@@ -323,6 +426,7 @@ def extract_structured_claims(
         page_validated = True
         period_validated = True
         content_support_score: float | None = None
+        role_relation_check: dict | None = None
 
         status = "supported"
         reason: str | None = None
@@ -406,6 +510,26 @@ def extract_structured_claims(
                     status = "unsupported"
                     reason = "unsupported_numeric_claim"
 
+            # A name and a role word in the same passage do not establish the
+            # relationship. For direct who-is/was questions, require the
+            # answer's named person to occur near the requested role in the
+            # cited evidence, and reject a different qualified role such as
+            # "Deputy Governor" when the question asks for "Governor".
+            if status == "supported" and has_passage_text:
+                requested_role = _asked_person_role(question)
+                answer_names = _answer_person_names(clean_text, question, requested_role) if requested_role else []
+                if requested_role and answer_names:
+                    answer_entity = answer_names[0]
+                    role_supported = _role_link_supported(requested_role, answer_entity, cited_blob)
+                    role_relation_check = {
+                        "role": requested_role,
+                        "entity": answer_entity,
+                        "supported": role_supported,
+                    }
+                    if not role_supported:
+                        status = "unsupported"
+                        reason = "unsupported_role_relationship"
+
             # 5. Validate factual/comparative/interpretive content entailment via substantive terms
             if status == "supported" and has_passage_text:
                 c_terms = _claim_terms(clean_text)
@@ -443,6 +567,7 @@ def extract_structured_claims(
             "page_validated": page_validated,
             "period_validated": period_validated,
             "content_support_score": content_support_score,
+            "role_relation_check": role_relation_check,
             "verification_method": verification_method,
         })
 
@@ -477,6 +602,7 @@ def enforce_claim_grounding(
         "unsupported_interpretation",
         "insufficient_passage_support",
         "unsupported_numeric_claim",
+        "unsupported_role_relationship",
     }
     bad_texts = {c["text"] for c in claims if c["status"] != "supported" and c.get("reason") in bad_reasons}
     if not bad_texts:

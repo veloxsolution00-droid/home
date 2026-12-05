@@ -1,0 +1,953 @@
+[
+  {
+    "case_id": "Q001",
+    "turn": 1,
+    "category": "document_factual",
+    "question": "Who is the Governor of the Reserve Bank of India named in the RBI Annual Report 2025-26?",
+    "relevant_chunk_ids": [
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:3"
+    ],
+    "baseline_ids": [
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:592",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:627",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:681",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:703",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:598",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:543",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:98",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:333",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:772",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:633"
+    ],
+    "baseline_seconds": 12.05,
+    "enhanced_ids": [
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:592",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:627",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:598",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:681",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:703",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:543",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:98",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:333",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:405",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:540"
+    ],
+    "enhanced_seconds": 10.079
+  },
+  {
+    "case_id": "Q006",
+    "turn": 1,
+    "category": "document_numerical",
+    "question": "What was NVIDIA's Data Center revenue in fiscal 2026?",
+    "relevant_chunk_ids": [
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:28"
+    ],
+    "baseline_ids": [
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:61",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:684",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:687",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:538",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:652",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:65",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:532",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:594",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:551",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:649"
+    ],
+    "baseline_seconds": 6.723,
+    "enhanced_ids": [
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:61",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:684",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:687",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:538",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:652",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:65",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:532",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:594",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:551",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:649"
+    ],
+    "enhanced_seconds": 7.414
+  },
+  {
+    "case_id": "Q007",
+    "turn": 1,
+    "category": "document_numerical",
+    "question": "How many U.S. patents did PDF Solutions hold as of December 31, 2025?",
+    "relevant_chunk_ids": [
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:33"
+    ],
+    "baseline_ids": [
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:300",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:298",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:292",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:304",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:282",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:165",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:307",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:1",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:388",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:255"
+    ],
+    "baseline_seconds": 6.318,
+    "enhanced_ids": [
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:300",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:298",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:292",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:304",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:165",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:282",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:307",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:1",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:10",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:389"
+    ],
+    "enhanced_seconds": 9.099
+  },
+  {
+    "case_id": "Q008",
+    "turn": 1,
+    "category": "document_numerical",
+    "question": "How many shares of PDF Solutions Common Stock were outstanding as of February 20, 2026?",
+    "relevant_chunk_ids": [
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:14"
+    ],
+    "baseline_ids": [
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:206",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:527",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:523",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:564",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:87",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:302",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:165",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:249",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:324",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:246"
+    ],
+    "baseline_seconds": 6.631,
+    "enhanced_ids": [
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:206",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:14",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:527",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:523",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:564",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:636",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:87",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:441",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:302",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:192"
+    ],
+    "enhanced_seconds": 9.481
+  },
+  {
+    "case_id": "Q011",
+    "turn": 1,
+    "category": "document_numerical",
+    "question": "How many U.S. patents did PDF Solutions hold as of December 31, 2024?",
+    "relevant_chunk_ids": [
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:25"
+    ],
+    "baseline_ids": [
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:245",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:247",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:282",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:300",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:240",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:298",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:255",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:230",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:307",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:252"
+    ],
+    "baseline_seconds": 6.969,
+    "enhanced_ids": [
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:245",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:247",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:282",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:300",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:240",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:298",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:255",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:230",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:307",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:252"
+    ],
+    "enhanced_seconds": 9.503
+  },
+  {
+    "case_id": "Q014",
+    "turn": 1,
+    "category": "document_numerical",
+    "question": "According to Global Economic Prospects June 2026, what share of global trade do regional trade agreements now account for?",
+    "relevant_chunk_ids": [
+      "8d94d3f3-12da-433a-ba51-6a7635e53710:40"
+    ],
+    "baseline_ids": [
+      "8d94d3f3-12da-433a-ba51-6a7635e53710:255",
+      "8d94d3f3-12da-433a-ba51-6a7635e53710:126",
+      "8d94d3f3-12da-433a-ba51-6a7635e53710:3",
+      "8d94d3f3-12da-433a-ba51-6a7635e53710:327",
+      "8d94d3f3-12da-433a-ba51-6a7635e53710:910",
+      "8d94d3f3-12da-433a-ba51-6a7635e53710:160",
+      "8d94d3f3-12da-433a-ba51-6a7635e53710:287",
+      "8d94d3f3-12da-433a-ba51-6a7635e53710:55",
+      "8d94d3f3-12da-433a-ba51-6a7635e53710:75",
+      "8d94d3f3-12da-433a-ba51-6a7635e53710:245"
+    ],
+    "baseline_seconds": 2.999,
+    "enhanced_ids": [
+      "8d94d3f3-12da-433a-ba51-6a7635e53710:458",
+      "8d94d3f3-12da-433a-ba51-6a7635e53710:867",
+      "8d94d3f3-12da-433a-ba51-6a7635e53710:431",
+      "8d94d3f3-12da-433a-ba51-6a7635e53710:877",
+      "8d94d3f3-12da-433a-ba51-6a7635e53710:380",
+      "8d94d3f3-12da-433a-ba51-6a7635e53710:401",
+      "8d94d3f3-12da-433a-ba51-6a7635e53710:416",
+      "8d94d3f3-12da-433a-ba51-6a7635e53710:428",
+      "8d94d3f3-12da-433a-ba51-6a7635e53710:461",
+      "8d94d3f3-12da-433a-ba51-6a7635e53710:397"
+    ],
+    "enhanced_seconds": 7.488
+  },
+  {
+    "case_id": "Q021",
+    "turn": 1,
+    "category": "document_factual",
+    "question": "At which conference was the paper 'Attention Is All You Need' presented?",
+    "relevant_chunk_ids": [
+      "52dc2ce2-d4f0-45c3-8706-d676517faa24:2"
+    ],
+    "baseline_ids": [
+      "52dc2ce2-d4f0-45c3-8706-d676517faa24:0",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:236",
+      "fe39cbba-6051-46fb-a27a-ee0900d6c68b:11",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:362",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:553",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:267",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:323",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:302",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:540",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:369"
+    ],
+    "baseline_seconds": 5.793,
+    "enhanced_ids": [
+      "52dc2ce2-d4f0-45c3-8706-d676517faa24:0",
+      "dbc98f2a-e8bc-45ac-8e17-226fefd411d6:2",
+      "fe39cbba-6051-46fb-a27a-ee0900d6c68b:11",
+      "f28d2833-53df-4b7c-ae93-9ad1fd91ec8e:313",
+      "19f4230f-809f-4e6f-8f20-1b91208cf892:949",
+      "52dc2ce2-d4f0-45c3-8706-d676517faa24:32",
+      "dbc98f2a-e8bc-45ac-8e17-226fefd411d6:42",
+      "52dc2ce2-d4f0-45c3-8706-d676517faa24:14",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:566",
+      "dbc98f2a-e8bc-45ac-8e17-226fefd411d6:6"
+    ],
+    "enhanced_seconds": 7.416
+  },
+  {
+    "case_id": "Q029",
+    "turn": 1,
+    "category": "document_factual",
+    "question": "What is the name of Don Quixote's horse?",
+    "relevant_chunk_ids": [
+      "e14a078e-6514-4314-991b-b0cac20db25d:12"
+    ],
+    "baseline_ids": [
+      "e14a078e-6514-4314-991b-b0cac20db25d:2621",
+      "e14a078e-6514-4314-991b-b0cac20db25d:2061",
+      "e14a078e-6514-4314-991b-b0cac20db25d:1995",
+      "e14a078e-6514-4314-991b-b0cac20db25d:2154",
+      "e14a078e-6514-4314-991b-b0cac20db25d:13",
+      "e14a078e-6514-4314-991b-b0cac20db25d:2646",
+      "e14a078e-6514-4314-991b-b0cac20db25d:1766",
+      "e14a078e-6514-4314-991b-b0cac20db25d:30",
+      "e14a078e-6514-4314-991b-b0cac20db25d:1730",
+      "e14a078e-6514-4314-991b-b0cac20db25d:1806"
+    ],
+    "baseline_seconds": 5.672,
+    "enhanced_ids": [
+      "e14a078e-6514-4314-991b-b0cac20db25d:2621",
+      "e14a078e-6514-4314-991b-b0cac20db25d:1995",
+      "e14a078e-6514-4314-991b-b0cac20db25d:2154",
+      "e14a078e-6514-4314-991b-b0cac20db25d:13",
+      "e14a078e-6514-4314-991b-b0cac20db25d:30",
+      "e14a078e-6514-4314-991b-b0cac20db25d:2244",
+      "e14a078e-6514-4314-991b-b0cac20db25d:1766",
+      "e14a078e-6514-4314-991b-b0cac20db25d:1730",
+      "e14a078e-6514-4314-991b-b0cac20db25d:2646",
+      "e14a078e-6514-4314-991b-b0cac20db25d:2710"
+    ],
+    "enhanced_seconds": 7.37
+  },
+  {
+    "case_id": "Q036",
+    "turn": 1,
+    "category": "document_numerical",
+    "question": "In what year did Benjamin Franklin marry Deborah Read?",
+    "relevant_chunk_ids": [
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:158"
+    ],
+    "baseline_ids": [
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:480",
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:399",
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:466",
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:409",
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:8",
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:42",
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:114",
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:161",
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:23",
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:456"
+    ],
+    "baseline_seconds": 5.323,
+    "enhanced_ids": [
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:480",
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:399",
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:466",
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:409",
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:475",
+      "936c6483-ffc7-4eca-9bac-75b4bcc6eebb:748",
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:8",
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:42",
+      "19f4230f-809f-4e6f-8f20-1b91208cf892:1280",
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:114"
+    ],
+    "enhanced_seconds": 6.979
+  },
+  {
+    "case_id": "Q048",
+    "turn": 1,
+    "category": "followup",
+    "question": "Which club of mutual improvement did Benjamin Franklin form in Philadelphia?",
+    "relevant_chunk_ids": [
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:134"
+    ],
+    "baseline_ids": [
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:134",
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:350",
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:228",
+      "f28d2833-53df-4b7c-ae93-9ad1fd91ec8e:163",
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:137",
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:176",
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:158",
+      "f28d2833-53df-4b7c-ae93-9ad1fd91ec8e:170",
+      "f28d2833-53df-4b7c-ae93-9ad1fd91ec8e:593",
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:477"
+    ],
+    "baseline_seconds": 4.954,
+    "enhanced_ids": [
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:134",
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:350",
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:228",
+      "f28d2833-53df-4b7c-ae93-9ad1fd91ec8e:163",
+      "f28d2833-53df-4b7c-ae93-9ad1fd91ec8e:170",
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:137",
+      "f28d2833-53df-4b7c-ae93-9ad1fd91ec8e:593",
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:158",
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:176",
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:336"
+    ],
+    "enhanced_seconds": 7.72
+  },
+  {
+    "case_id": "Q048",
+    "turn": 2,
+    "category": "followup",
+    "question": "What was the purpose of it?",
+    "relevant_chunk_ids": [
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:134"
+    ],
+    "baseline_ids": [
+      "f28d2833-53df-4b7c-ae93-9ad1fd91ec8e:612",
+      "0754608d-240f-4ef9-87d6-a7360b04df52:76",
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:365",
+      "aef98def-f7d6-49f0-afc3-4f834986fa3a:105",
+      "aef98def-f7d6-49f0-afc3-4f834986fa3a:114",
+      "aef98def-f7d6-49f0-afc3-4f834986fa3a:95",
+      "f28d2833-53df-4b7c-ae93-9ad1fd91ec8e:575",
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:242",
+      "aef98def-f7d6-49f0-afc3-4f834986fa3a:42",
+      "368f3115-c901-46ca-aafe-556bdc934b6e:748"
+    ],
+    "baseline_seconds": 4.239,
+    "enhanced_ids": [
+      "f28d2833-53df-4b7c-ae93-9ad1fd91ec8e:612",
+      "0754608d-240f-4ef9-87d6-a7360b04df52:76",
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:365",
+      "aef98def-f7d6-49f0-afc3-4f834986fa3a:105",
+      "aef98def-f7d6-49f0-afc3-4f834986fa3a:114",
+      "aef98def-f7d6-49f0-afc3-4f834986fa3a:95",
+      "f28d2833-53df-4b7c-ae93-9ad1fd91ec8e:575",
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:242",
+      "aef98def-f7d6-49f0-afc3-4f834986fa3a:42",
+      "368f3115-c901-46ca-aafe-556bdc934b6e:748"
+    ],
+    "enhanced_seconds": 4.642
+  },
+  {
+    "case_id": "Q049",
+    "turn": 1,
+    "category": "followup",
+    "question": "What is the name of the richest man in Babylon at the start of the book?",
+    "relevant_chunk_ids": [
+      "0754608d-240f-4ef9-87d6-a7360b04df52:39"
+    ],
+    "baseline_ids": [
+      "0754608d-240f-4ef9-87d6-a7360b04df52:221",
+      "0754608d-240f-4ef9-87d6-a7360b04df52:39",
+      "0754608d-240f-4ef9-87d6-a7360b04df52:7",
+      "0754608d-240f-4ef9-87d6-a7360b04df52:0",
+      "0754608d-240f-4ef9-87d6-a7360b04df52:63",
+      "0754608d-240f-4ef9-87d6-a7360b04df52:35",
+      "0754608d-240f-4ef9-87d6-a7360b04df52:128",
+      "0754608d-240f-4ef9-87d6-a7360b04df52:1",
+      "0754608d-240f-4ef9-87d6-a7360b04df52:122",
+      "0754608d-240f-4ef9-87d6-a7360b04df52:98"
+    ],
+    "baseline_seconds": 5.581,
+    "enhanced_ids": [
+      "0754608d-240f-4ef9-87d6-a7360b04df52:39",
+      "0754608d-240f-4ef9-87d6-a7360b04df52:7",
+      "0754608d-240f-4ef9-87d6-a7360b04df52:63",
+      "0754608d-240f-4ef9-87d6-a7360b04df52:0",
+      "0754608d-240f-4ef9-87d6-a7360b04df52:1",
+      "0754608d-240f-4ef9-87d6-a7360b04df52:35",
+      "0754608d-240f-4ef9-87d6-a7360b04df52:128",
+      "0754608d-240f-4ef9-87d6-a7360b04df52:122",
+      "0754608d-240f-4ef9-87d6-a7360b04df52:98",
+      "0754608d-240f-4ef9-87d6-a7360b04df52:147"
+    ],
+    "enhanced_seconds": 7.154
+  },
+  {
+    "case_id": "Q049",
+    "turn": 2,
+    "category": "followup",
+    "question": "What did the King ask him to do?",
+    "relevant_chunk_ids": [
+      "0754608d-240f-4ef9-87d6-a7360b04df52:63"
+    ],
+    "baseline_ids": [
+      "0754608d-240f-4ef9-87d6-a7360b04df52:36",
+      "0754608d-240f-4ef9-87d6-a7360b04df52:249",
+      "e14a078e-6514-4314-991b-b0cac20db25d:451",
+      "0754608d-240f-4ef9-87d6-a7360b04df52:228",
+      "e14a078e-6514-4314-991b-b0cac20db25d:616",
+      "0754608d-240f-4ef9-87d6-a7360b04df52:151",
+      "0754608d-240f-4ef9-87d6-a7360b04df52:200",
+      "e14a078e-6514-4314-991b-b0cac20db25d:779",
+      "e14a078e-6514-4314-991b-b0cac20db25d:1988",
+      "0754608d-240f-4ef9-87d6-a7360b04df52:244"
+    ],
+    "baseline_seconds": 6.449,
+    "enhanced_ids": [
+      "e14a078e-6514-4314-991b-b0cac20db25d:451",
+      "0754608d-240f-4ef9-87d6-a7360b04df52:36",
+      "0754608d-240f-4ef9-87d6-a7360b04df52:228",
+      "e14a078e-6514-4314-991b-b0cac20db25d:616",
+      "0754608d-240f-4ef9-87d6-a7360b04df52:151",
+      "e14a078e-6514-4314-991b-b0cac20db25d:448",
+      "0754608d-240f-4ef9-87d6-a7360b04df52:249",
+      "e14a078e-6514-4314-991b-b0cac20db25d:2769",
+      "0754608d-240f-4ef9-87d6-a7360b04df52:200",
+      "e14a078e-6514-4314-991b-b0cac20db25d:1521"
+    ],
+    "enhanced_seconds": 6.194
+  },
+  {
+    "case_id": "Q050",
+    "turn": 1,
+    "category": "multi_doc_comparison",
+    "question": "Compare the number of U.S. patents PDF Solutions reported at the end of 2024 and at the end of 2025.",
+    "relevant_chunk_ids": [
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:25",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:33"
+    ],
+    "baseline_ids": [
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:300",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:304",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:2",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:307",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:1",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:298",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:247",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:252",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:416",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:245"
+    ],
+    "baseline_seconds": 10.407,
+    "enhanced_ids": [
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:300",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:304",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:2",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:247",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:298",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:307",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:252",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:1",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:165",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:206"
+    ],
+    "enhanced_seconds": 14.407
+  },
+  {
+    "case_id": "E052",
+    "turn": 1,
+    "category": "entity_list",
+    "question": "List the four people identified as Deputy Governors in the RBI Annual Report 2025-26.",
+    "relevant_chunk_ids": [
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:3"
+    ],
+    "baseline_ids": [
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:592",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:627",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:492",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:710",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:589",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:723",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:703",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:789",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:323",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:333"
+    ],
+    "baseline_seconds": 5.485,
+    "enhanced_ids": [
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:592",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:627",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:492",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:710",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:703",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:589",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:323",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:723",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:2",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:789"
+    ],
+    "enhanced_seconds": 7.516
+  },
+  {
+    "case_id": "E056",
+    "turn": 1,
+    "category": "financial_comparison",
+    "question": "How did the RBI balance-sheet size as a share of GDP change from the prior year to end-March 2026?",
+    "relevant_chunk_ids": [
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:169"
+    ],
+    "baseline_ids": [
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:634",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:682",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:179",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:170",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:176",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:792",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:636",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:679",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:700",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:798"
+    ],
+    "baseline_seconds": 6.926,
+    "enhanced_ids": [
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:634",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:179",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:792",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:170",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:636",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:679",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:798",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:174",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:697",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:248"
+    ],
+    "enhanced_seconds": 9.253
+  },
+  {
+    "case_id": "E057",
+    "turn": 1,
+    "category": "numeric_conflict",
+    "question": "The report mentions both a repo-rate reduction and a CRR reduction during 2025-26. Give each change and keep the two measures distinct.",
+    "relevant_chunk_ids": [
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:66",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:169"
+    ],
+    "baseline_ids": [
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:275",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:171",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:289",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:256",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:177",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:268",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:162",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:543",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:680",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:439"
+    ],
+    "baseline_seconds": 5.739,
+    "enhanced_ids": [
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:275",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:171",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:289",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:256",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:176",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:162",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:268",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:680",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:723",
+      "6d0b4356-de90-4a8f-9212-8182727f74a9:333"
+    ],
+    "enhanced_seconds": 7.094
+  },
+  {
+    "case_id": "E059",
+    "turn": 1,
+    "category": "multi_document_comparison",
+    "question": "Compare PDF Solutions' U.S. patent counts at December 31, 2024 and December 31, 2025. Include the change.",
+    "relevant_chunk_ids": [
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:25",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:33"
+    ],
+    "baseline_ids": [
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:300",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:304",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:255",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:298",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:254",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:247",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:362",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:252",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:2",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:250"
+    ],
+    "baseline_seconds": 6.054,
+    "enhanced_ids": [
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:300",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:255",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:304",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:298",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:247",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:282",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:252",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:2",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:370",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:245"
+    ],
+    "enhanced_seconds": 10.945
+  },
+  {
+    "case_id": "E060",
+    "turn": 1,
+    "category": "multi_document_comparison",
+    "question": "Compare PDF Solutions' worldwide employee counts for 2024 and 2025, and state the difference.",
+    "relevant_chunk_ids": [
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:61",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:87"
+    ],
+    "baseline_ids": [
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:300",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:2",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:255",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:304",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:282",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:256",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:298",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:247",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:253",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:439"
+    ],
+    "baseline_seconds": 7.38,
+    "enhanced_ids": [
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:2",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:300",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:255",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:165",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:304",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:282",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:298",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:1",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:247",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:5"
+    ],
+    "enhanced_seconds": 13.666
+  },
+  {
+    "case_id": "E061",
+    "turn": 1,
+    "category": "multi_document_comparison",
+    "question": "Compare the reported research-and-development employee counts for PDF Solutions in 2024 and 2025.",
+    "relevant_chunk_ids": [
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:61",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:87"
+    ],
+    "baseline_ids": [
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:2",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:300",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:1",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:304",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:255",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:247",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:282",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:254",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:298",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:307"
+    ],
+    "baseline_seconds": 7.73,
+    "enhanced_ids": [
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:2",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:300",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:1",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:254",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:298",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:165",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:304",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:282",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:247",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:1"
+    ],
+    "enhanced_seconds": 13.916
+  },
+  {
+    "case_id": "E062",
+    "turn": 1,
+    "category": "multi_document_comparison",
+    "question": "Compare PDF Solutions' Asia employee counts at the ends of 2024 and 2025.",
+    "relevant_chunk_ids": [
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:61",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:87"
+    ],
+    "baseline_ids": [
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:2",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:300",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:1",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:255",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:304",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:282",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:298",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:247",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:245",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:254"
+    ],
+    "baseline_seconds": 8.079,
+    "enhanced_ids": [
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:2",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:1",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:300",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:255",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:282",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:304",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:165",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:298",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:247",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:245"
+    ],
+    "enhanced_seconds": 13.16
+  },
+  {
+    "case_id": "E064",
+    "turn": 1,
+    "category": "exact_date_number",
+    "question": "How many shares of PDF Solutions common stock were outstanding on February 20, 2026?",
+    "relevant_chunk_ids": [
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:14"
+    ],
+    "baseline_ids": [
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:206",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:527",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:523",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:564",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:87",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:249",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:302",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:165",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:246",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:324"
+    ],
+    "baseline_seconds": 8.636,
+    "enhanced_ids": [
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:206",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:14",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:527",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:523",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:87",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:249",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:192",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:302",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:597",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:165"
+    ],
+    "enhanced_seconds": 10.222
+  },
+  {
+    "case_id": "E065",
+    "turn": 1,
+    "category": "role_disambiguation",
+    "question": "In the 2025 PDF Solutions annual report, who is listed as CFO and who is listed as CTO?",
+    "relevant_chunk_ids": [
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:87"
+    ],
+    "baseline_ids": [
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:1",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:394",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:376",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:300",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:282",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:21",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:298",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:15",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:165",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:304"
+    ],
+    "baseline_seconds": 6.563,
+    "enhanced_ids": [
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:1",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:394",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:376",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:282",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:300",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:298",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:15",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:304",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:292",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:21"
+    ],
+    "enhanced_seconds": 7.81
+  },
+  {
+    "case_id": "E067",
+    "turn": 1,
+    "category": "table_geography",
+    "question": "For PDF Solutions at December 31, 2024, give the employee counts in the U.S., Asia, and Europe.",
+    "relevant_chunk_ids": [
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:61"
+    ],
+    "baseline_ids": [
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:245",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:298",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:300",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:252",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:304",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:247",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:282",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:2",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:255",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:230"
+    ],
+    "baseline_seconds": 6.163,
+    "enhanced_ids": [
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:245",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:300",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:247",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:298",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:282",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:252",
+      "abbee398-a1f4-4f6e-9cb6-192ca911b1bf:304",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:61",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:2",
+      "c5f353e7-75dc-47ee-a126-e8a3ee7698fd:230"
+    ],
+    "enhanced_seconds": 9.347
+  },
+  {
+    "case_id": "E069",
+    "turn": 1,
+    "category": "numeric_table",
+    "question": "For fiscal 2026, report NVIDIA's Data Center revenue and its year-over-year growth rate.",
+    "relevant_chunk_ids": [
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:28"
+    ],
+    "baseline_ids": [
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:684",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:61",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:538",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:594",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:652",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:687",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:532",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:65",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:234",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:647"
+    ],
+    "baseline_seconds": 6.676,
+    "enhanced_ids": [
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:684",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:61",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:538",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:652",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:594",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:687",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:532",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:65",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:234",
+      "bbe03dde-5b7c-47e9-b909-2ea980b4e884:647"
+    ],
+    "enhanced_seconds": 9.305
+  },
+  {
+    "case_id": "E094",
+    "turn": 1,
+    "category": "date_precision",
+    "question": "On what exact date does Franklin say he married Deborah Read?",
+    "relevant_chunk_ids": [
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:158"
+    ],
+    "baseline_ids": [
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:480",
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:467",
+      "936c6483-ffc7-4eca-9bac-75b4bcc6eebb:1130",
+      "936c6483-ffc7-4eca-9bac-75b4bcc6eebb:748",
+      "19f4230f-809f-4e6f-8f20-1b91208cf892:1268",
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:87",
+      "936c6483-ffc7-4eca-9bac-75b4bcc6eebb:1279",
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:161",
+      "e14a078e-6514-4314-991b-b0cac20db25d:951",
+      "936c6483-ffc7-4eca-9bac-75b4bcc6eebb:569"
+    ],
+    "baseline_seconds": 6.758,
+    "enhanced_ids": [
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:480",
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:467",
+      "936c6483-ffc7-4eca-9bac-75b4bcc6eebb:1130",
+      "936c6483-ffc7-4eca-9bac-75b4bcc6eebb:748",
+      "19f4230f-809f-4e6f-8f20-1b91208cf892:1268",
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:410",
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:87",
+      "936c6483-ffc7-4eca-9bac-75b4bcc6eebb:1279",
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:472",
+      "5b57bafd-ea6d-477a-8443-4bb70e346e53:161"
+    ],
+    "enhanced_seconds": 8.194
+  },
+  {
+    "case_id": "E096",
+    "turn": 1,
+    "category": "entity_list",
+    "question": "Which two philosophers does the Enchiridion say deservedly became divine through their conduct?",
+    "relevant_chunk_ids": [
+      "aa6470f4-145c-41a7-a082-3020306594ad:22"
+    ],
+    "baseline_ids": [
+      "aa6470f4-145c-41a7-a082-3020306594ad:3",
+      "aa6470f4-145c-41a7-a082-3020306594ad:39",
+      "aa6470f4-145c-41a7-a082-3020306594ad:44",
+      "e14a078e-6514-4314-991b-b0cac20db25d:828",
+      "e14a078e-6514-4314-991b-b0cac20db25d:124",
+      "e14a078e-6514-4314-991b-b0cac20db25d:544",
+      "e14a078e-6514-4314-991b-b0cac20db25d:576",
+      "19f4230f-809f-4e6f-8f20-1b91208cf892:1384",
+      "e14a078e-6514-4314-991b-b0cac20db25d:1009",
+      "e14a078e-6514-4314-991b-b0cac20db25d:1627"
+    ],
+    "baseline_seconds": 6.621,
+    "enhanced_ids": [
+      "aa6470f4-145c-41a7-a082-3020306594ad:22",
+      "aa6470f4-145c-41a7-a082-3020306594ad:3",
+      "aa6470f4-145c-41a7-a082-3020306594ad:39",
+      "aa6470f4-145c-41a7-a082-3020306594ad:4",
+      "aa6470f4-145c-41a7-a082-3020306594ad:44",
+      "e14a078e-6514-4314-991b-b0cac20db25d:544",
+      "e14a078e-6514-4314-991b-b0cac20db25d:1009",
+      "e14a078e-6514-4314-991b-b0cac20db25d:576",
+      "e14a078e-6514-4314-991b-b0cac20db25d:93",
+      "e14a078e-6514-4314-991b-b0cac20db25d:828"
+    ],
+    "enhanced_seconds": 6.423
+  }
+]
