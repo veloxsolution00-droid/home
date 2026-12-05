@@ -179,8 +179,6 @@ app.add_middleware(
         "http://localhost:5173",
         "http://127.0.0.1:8000",
         "http://localhost:8000",
-        "http://127.0.0.1:8501",
-        "http://localhost:8501",
     ],
     allow_origin_regex=(
         r"^http://(localhost|127\.0\.0\.1|\[::1\]|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|"

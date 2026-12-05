@@ -36,3 +36,4 @@ evaluation/implementation_test_results.json
 build
 build_windows.log/
 install_test.log/
+evaluation/

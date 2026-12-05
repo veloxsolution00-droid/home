@@ -53,6 +53,8 @@ CREATE TABLE IF NOT EXISTS chunk_provenance (
     page_start INTEGER,
     page_end INTEGER,
     section_heading TEXT,
+    section_id TEXT,
+    parent_section_id TEXT,
     content_type TEXT NOT NULL DEFAULT 'paragraph',
     table_id TEXT,
     table_metadata_json TEXT
@@ -188,6 +190,8 @@ def _ensure_provenance_and_tables_schema(conn) -> None:
         "page_start": "ALTER TABLE chunk_provenance ADD COLUMN page_start INTEGER",
         "page_end": "ALTER TABLE chunk_provenance ADD COLUMN page_end INTEGER",
         "section_heading": "ALTER TABLE chunk_provenance ADD COLUMN section_heading TEXT",
+        "section_id": "ALTER TABLE chunk_provenance ADD COLUMN section_id TEXT",
+        "parent_section_id": "ALTER TABLE chunk_provenance ADD COLUMN parent_section_id TEXT",
         "content_type": "ALTER TABLE chunk_provenance ADD COLUMN content_type TEXT NOT NULL DEFAULT 'paragraph'",
         "table_id": "ALTER TABLE chunk_provenance ADD COLUMN table_id TEXT",
         "table_metadata_json": "ALTER TABLE chunk_provenance ADD COLUMN table_metadata_json TEXT",
@@ -671,8 +675,9 @@ def index_chunks(records):
                     """INSERT INTO chunk_provenance(
                         chunk_id,document_id,document_name,evidence_id,parent_evidence_id,source_unit,
                         extraction_method,block_index,chunk_ordinal,chunks_in_block,text_sha256,
-                        page_number,page_start,page_end,section_heading,content_type,table_id,table_metadata_json
-                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                        page_number,page_start,page_end,section_heading,section_id,parent_section_id,
+                        content_type,table_id,table_metadata_json
+                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                     ON CONFLICT(chunk_id) DO UPDATE SET
                         document_id=excluded.document_id,document_name=excluded.document_name,
                         evidence_id=excluded.evidence_id,
@@ -681,7 +686,9 @@ def index_chunks(records):
                         chunk_ordinal=excluded.chunk_ordinal,chunks_in_block=excluded.chunks_in_block,
                         text_sha256=excluded.text_sha256,
                         page_number=excluded.page_number,page_start=excluded.page_start,page_end=excluded.page_end,
-                        section_heading=excluded.section_heading,content_type=excluded.content_type,
+                        section_heading=excluded.section_heading,section_id=excluded.section_id,
+                        parent_section_id=excluded.parent_section_id,
+                        content_type=excluded.content_type,
                         table_id=excluded.table_id,table_metadata_json=excluded.table_metadata_json""",
                     (record["id"], metadata.get("document_id"),
                      metadata.get("document_name") or metadata.get("filename"),
@@ -692,7 +699,9 @@ def index_chunks(records):
                      metadata.get("text_sha256"),
                      metadata.get("page_number"), metadata.get("page_start") or metadata.get("page_number"),
                      metadata.get("page_end") or metadata.get("page_number"),
-                     metadata.get("section_heading"), metadata.get("content_type") or "paragraph",
+                     metadata.get("section_heading"), metadata.get("section_id"),
+                     metadata.get("parent_section_id"),
+                     metadata.get("content_type") or "paragraph",
                      table_id, table_meta_json),
                 )
                 if table_id and isinstance(table_meta_obj, dict):
@@ -752,7 +761,7 @@ def search_indexed_chunks(query, owner_id="local", limit=20, document_id=None, d
         "SELECT s.chunk_id,s.document_id,s.filename,s.source_location,s.text,"
         "p.document_name,p.evidence_id,p.parent_evidence_id,p.source_unit,p.extraction_method,"
         "p.block_index,p.chunk_ordinal,p.chunks_in_block,p.text_sha256,"
-        "p.page_number,p.page_start,p.page_end,p.section_heading,p.content_type,"
+        "p.page_number,p.page_start,p.page_end,p.section_heading,p.section_id,p.parent_section_id,p.content_type,"
         "p.table_id,p.table_metadata_json,"
         "bm25(chunk_search) AS rank "
         "FROM chunk_search AS s LEFT JOIN chunk_provenance AS p ON p.chunk_id=s.chunk_id "

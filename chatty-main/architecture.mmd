@@ -9,7 +9,7 @@ flowchart TD
     classDef generation fill:#be185d,stroke:#831843,stroke-width:2px,color:#ffffff;
     classDef verify fill:#6d28d9,stroke:#4c1d95,stroke-width:2px,color:#ffffff;
 
-    subgraph PackagingLifecycle ["Launcher & Process Orchestration (packaging/windows/launcher.py / run.py)"]
+    subgraph PackagingLifecycle ["Launcher & Process Orchestration (run.py)"]
         Launcher["Windows Launcher / run.py"]:::launcher
         OllamaTarget{"Ollama Target Switcher (local vs remote)"}:::launcher
         OllamaLocal["Local PC Ollama (127.0.0.1:11434)"]:::launcher
@@ -68,18 +68,20 @@ flowchart TD
         QueryRoute{"Query Understanding Routing"}:::retrieval
         LLMQuery["query_understanding.py (Qwen 2.5 3B JSON)"]:::retrieval
         FastRuleQuery["Rule-Based Planner & Vocabulary Corrector<br/>(LLM_QUERY_UNDERSTANDING_ENABLED=false)"]:::retrieval
+        QueryRewrite["query_rewrite.py: Retrieval-Only Variants<br/>(unscoped path, max 2, weight 0.94 vs 1.0)"]:::retrieval
         Dense["Dense ChromaDB Vector Search (Cosine >= 0.25)"]:::retrieval
         Lexical["SQLite FTS5 BM25 Search (OR + Phrase + Rare)"]:::retrieval
         RRF["Reciprocal Rank Fusion (RRF k=60)"]:::retrieval
         BGERerank["Mandatory ONNX INT8 Cross-Encoder<br/>(BAAI/bge-reranker-base-int8)"]:::retrieval
         SuffCheck{"assess_evidence_sufficiency()"}:::retrieval
-        EvidenceSelect["evidence_selector.py: Budget Context Selection<br/>(MAX_CONTEXT_CHARS=5000)"]:::retrieval
+        EvidenceSelect["evidence_selector.py: Budget Context Selection<br/>(MAX_CONTEXT_CHARS=9200)"]:::retrieval
 
         Scope --> QueryRoute
         QueryRoute -->|"Enabled"| LLMQuery
         QueryRoute -->|"Fast CPU Mode"| FastRuleQuery
-        LLMQuery --> Dense & Lexical
-        FastRuleQuery --> Dense & Lexical
+        LLMQuery --> QueryRewrite
+        FastRuleQuery --> QueryRewrite
+        QueryRewrite --> Dense & Lexical
         Dense --> RRF
         Lexical --> RRF
         RRF --> BGERerank --> SuffCheck
@@ -92,14 +94,15 @@ flowchart TD
 
     subgraph GenerationLayer ["Grounded Generation & Guardrails"]
         Slot["_MODEL_SLOT = BoundedSemaphore(1) (:11434)"]:::generation
-        Gen["Qwen 2.5 3B via Ollama (qwen2.5:3b)<br/>(ANSWER_MAX_TOKENS=220, local CPU or remote GPU)"]:::generation
+        Gen["Qwen 2.5 3B via Ollama (qwen2.5:3b)<br/>(ANSWER_MAX_TOKENS=480, local CPU or remote GPU)"]:::generation
         DetAlign["Deterministic Citation Alignment<br/>(_cite_generated_answer in 0.001s, Zero LLM loops)"]:::verify
-        NumericGuard["Numeric Claim Validator (validate_numeric_claims)<br/>Strips (Page N) + Exact Evidence Extraction Fallback"]:::verify
+        NumericGuard["Numeric Claim Validator (validate_numeric_claims)<br/>numeric_utils.py (shared scale parsing + label stripping)<br/>Strips (Page N) + Exact Evidence Extraction Fallback"]:::verify
+        SelVerify["Selective Claim Verification (VERIFICATION_MODE=selective)<br/>deterministic claim grounding always; LLM pass for risky drafts<br/>reuses qwen2.5:3b (no separate verifier model)"]:::verify
         AbstainGate["Fast Clean Abstention Gate<br/>(_has_unmatched_question_anchor + _denies_question_topic)"]:::verify
         OCRNorm["Financial & Typo Normalizer (e.g. milion -> million)"]:::verify
         Compare["comparison.py: §6.11 Currency/Period Normalization & Tables"]:::verify
 
-        EvidenceSelect --> Slot --> Gen --> DetAlign --> NumericGuard --> AbstainGate --> OCRNorm --> Compare
+        EvidenceSelect --> Slot --> Gen --> DetAlign --> NumericGuard --> SelVerify --> AbstainGate --> OCRNorm --> Compare
     end
 
     SuffCheck -->|"Insufficient / Irrelevant"| CleanAbstainOutput["Clean Abstention Output<br/>'No relevant information was found in the uploaded documents.'"]:::verify

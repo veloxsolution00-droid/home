@@ -360,6 +360,17 @@ class Settings(BaseSettings):
     # Number of lexical candidates.
     lexical_candidate_limit: int = 120
 
+    # Reciprocal-rank-fusion route weights. Equal weights are the validated
+    # default: on the 94-query route ablation, de-emphasizing the dense route
+    # improved fusion-only ordering (lexical-dominant exact@10 85.1% vs equal
+    # 77.7%), but after cross-encoder reranking the equal weighting was best on
+    # the hard-case subset (exact@10 59.3%, page@10 66.7%), because the reranker
+    # already promotes the top dense/keyword/fusion candidates into its window.
+    # Keep equal weights unless a new full reranked ablation proves otherwise.
+    rrf_dense_weight: float = 1.0
+    rrf_lexical_weight: float = 1.0
+    rrf_hybrid_weight: float = 1.0
+
     # --------------------------------------------------
     # EMBEDDING CONFIGURATION
     # --------------------------------------------------
@@ -387,6 +398,24 @@ class Settings(BaseSettings):
     # cue signals are always computed because downstream evidence selection and
     # list completion rely on them.
     reranker_bge_weight: float = 0.7
+
+    # Cross-encoder token window. Index chunks are ~1200 characters (~300 tokens),
+    # so a 256-token window silently dropped the final ~15% of most chunks, which
+    # is where numeric tables and trailing executive/CFO lines often live. 384
+    # covers the full chunk; the query-focused window fallback below handles any
+    # chunk that still exceeds it.
+    reranker_max_length: int = 384
+    # Characters of the query-focused window used only when a chunk is longer than
+    # the cross-encoder window can represent. Bounds per-candidate rerank cost.
+    reranker_window_chars: int = 1400
+    # Base number of candidates admitted to the cross-encoder window. Route-strong
+    # promotion can add more; the cap below bounds the total pair count because the
+    # INT8 cross-encoder runs at only ~4 pairs/second on a 4-core CPU.
+    reranker_pool_size: int = 24
+    # Hard cap on (query, chunk) pairs scored per query. 0 keeps the unbounded
+    # behavior. Route-strong candidates are admitted first, then the deterministic
+    # pool; displaced candidates remain in the result tail without cross-encoding.
+    reranker_max_bge_pairs: int = 0
 
     # --------------------------------------------------
     # DOCUMENT PROCESSING

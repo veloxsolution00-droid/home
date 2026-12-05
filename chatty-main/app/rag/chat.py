@@ -258,6 +258,21 @@ def _refusal_only_sentence(sentence: str) -> bool:
     lowered = (sentence or "").lower()
     cleaned = re.sub(r"\[[^\]\n]*\]", " ", lowered)
 
+    # A compound sentence that asserts one fact and then notes a separate gap
+    # ("The port is 8080, but the key algorithm is not specified") is a partial
+    # answer, not a refusal. Evaluate each contrastive clause independently and
+    # only call the sentence a refusal when every clause refuses.
+    clauses = [
+        clause.strip()
+        for clause in re.split(
+            r",?\s*(?:while|whereas|but|however|although|though)\b|;",
+            cleaned,
+        )
+        if clause.strip()
+    ]
+    if len(clauses) > 1:
+        return all(_refusal_only_sentence(clause) for clause in clauses)
+
     # Check for active or passive negative-evidence cues
     if re.search(
         r"\b(?:(?:does|do|did)\s+not|(?:doesn't|don't|didn't))\s+(?:contain|mention|discuss|provide|state|include|say|specify|disclose|list|report|show|identify|supply|detail)\b"
@@ -395,8 +410,32 @@ _DENIAL_CUE = re.compile(
 
 
 def _denies_question_topic(text: str) -> bool:
-    """True when a draft claims the documents do not cover the asked subject."""
-    return bool(_DENIAL_CUE.search(text or ""))
+    """True when a draft claims the documents do not cover the asked subject.
+
+    A compound sentence that asserts one fact and then notes a separate gap
+    ("The port is 8080, while the key algorithm is not specified") is a partial
+    answer, not a denial of the whole topic. Only a clause that does nothing but
+    deny counts as a topic denial.
+    """
+    for sentence in _SENTENCE_SPLIT.split(text or ""):
+        if not _DENIAL_CUE.search(sentence):
+            continue
+        clauses = [
+            clause.strip()
+            for clause in re.split(
+                r",?\s*(?:while|whereas|but|however|although|though)\b|;",
+                sentence,
+            )
+            if clause.strip()
+        ]
+        if len(clauses) > 1 and any(
+            not _DENIAL_CUE.search(clause) and not _refusal_only_sentence(clause)
+            for clause in clauses
+        ):
+            # The sentence also asserts content, so it is partial, not a denial.
+            continue
+        return True
+    return False
 
 
 # Interrogative and request verbs are not the subject of a question. Excluding

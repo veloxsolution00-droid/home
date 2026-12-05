@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import csv
 import json
+import re
 import statistics
 import sys
 import time
@@ -29,14 +30,46 @@ def flatten_cases(cases: list[dict]) -> list[dict]:
     for case in cases:
         turns = case.get("turns") or []
         if turns:
+            previous = ""
             for index, turn in enumerate(turns, 1):
+                question = turn["question"]
+                # A follow-up turn cannot be answered in isolation. Carry the
+                # previous turn into retrieval so the benchmark measures what the
+                # chat surface actually sees, rather than an impossible query.
+                if previous and _is_elliptical_followup(question):
+                    retrieval_query = (
+                        f"Previous question: {previous}\nFollow-up question: {question}"
+                    )
+                else:
+                    retrieval_query = question
                 rows.append({
-                    **case, "question": turn["question"], "relevant_chunk_ids": turn.get("relevant_chunk_ids") or [],
+                    **case, "question": question, "retrieval_query": retrieval_query,
+                    "relevant_chunk_ids": turn.get("relevant_chunk_ids") or [],
                     "case_id": case["id"], "turn": index,
                 })
+                previous = question
         else:
-            rows.append({**case, "case_id": case["id"], "turn": 1})
+            rows.append({**case, "case_id": case["id"], "turn": 1,
+                         "retrieval_query": case.get("question") or ""})
     return rows
+
+
+_ELLIPTICAL = re.compile(
+    r"\b(?:it|its|them|they|he|she|him|her|his|hers|this|that|these|those)\b", re.I
+)
+
+
+def _is_elliptical_followup(question: str) -> bool:
+    """Return true only for short turns that genuinely depend on prior context."""
+    text = re.sub(r"\s+", " ", (question or "")).strip()
+    if not text:
+        return False
+    if len(text.split()) <= 9 and _ELLIPTICAL.search(text):
+        return True
+    if re.match(r"^(?:and|why|how|what about|how about|what then)\b", text, re.I):
+        return len(text.split()) <= 9
+    return False
+
 
 
 def run() -> int:
@@ -62,16 +95,43 @@ def run() -> int:
     output = []
     latencies = []
     recalls5, recalls10, precisions10, reciprocal_ranks = [], [], [], []
+    page_recalls5, page_recalls10, page_reciprocal_ranks = [], [], []
     min_available = psutil.virtual_memory().available / 2**20
     stop_reason = None
+    page_cache: dict[str, tuple[str, int] | None] = {}
+
+    def chunk_page(chunk_id: str):
+        key = str(chunk_id or "")
+        if key not in page_cache:
+            hit = conn.execute(
+                "SELECT document_id, page_number, page_start FROM chunk_provenance WHERE chunk_id=?",
+                (key,),
+            ).fetchone()
+            page = None
+            if hit:
+                value = hit["page_number"] if hit["page_number"] is not None else hit["page_start"]
+                if value is not None:
+                    page = (str(hit["document_id"] or ""), int(value))
+            page_cache[key] = page
+        return page_cache[key]
+
+    def page_matches(gold_page, retrieved_page) -> bool:
+        # Chunk boundaries are arbitrary; a one-page tolerance treats adjacent
+        # chunks of a split paragraph/table as the same evidence unit.
+        if not gold_page or not retrieved_page:
+            return False
+        return (gold_page[0] == retrieved_page[0]
+                and abs(gold_page[1] - retrieved_page[1]) <= 1)
+
     for index, row in enumerate(rows, 1):
         before = psutil.virtual_memory().available / 2**20
         if before < LOW_RAM_STOP_MB:
             stop_reason = f"Stopped before case {row['case_id']} because available RAM was {before:.0f} MB (<{LOW_RAM_STOP_MB} MB)."
             break
         started = time.perf_counter()
-        candidates = search(row["question"], owner_id="local")
-        ranked = rank_candidates(row["question"], candidates)
+        retrieval_query = row.get("retrieval_query") or row["question"]
+        candidates = search(retrieval_query, owner_id="local")
+        ranked = rank_candidates(retrieval_query, candidates)
         elapsed = time.perf_counter() - started
         after = psutil.virtual_memory().available / 2**20
         min_available = min(min_available, before, after)
@@ -95,6 +155,25 @@ def run() -> int:
             rr = 1 / first_rank if first_rank else 0.0
             source_hit5 = any(src in gold_sources for src in retrieved_sources[:5])
             recalls5.append(r5); recalls10.append(r10); precisions10.append(p10); reciprocal_ranks.append(rr)
+
+            gold_pages = [page for page in (chunk_page(cid) for cid in sorted(gold)) if page]
+            retrieved_pages = [page for page in (chunk_page(cid) for cid in retrieved_ids) if page]
+            page_found5 = sum(
+                1 for gp in gold_pages
+                if any(page_matches(gp, rp) for rp in retrieved_pages[:5])
+            )
+            page_found10 = sum(
+                1 for gp in gold_pages
+                if any(page_matches(gp, rp) for rp in retrieved_pages)
+            )
+            page_recalls5.append(page_found5 / max(1, len(gold_pages)))
+            page_recalls10.append(page_found10 / max(1, len(gold_pages)))
+            first_page_rank = next(
+                (i for i, rp in enumerate(retrieved_pages, 1)
+                 if any(page_matches(gp, rp) for gp in gold_pages)),
+                None,
+            )
+            page_reciprocal_ranks.append(1 / first_page_rank if first_page_rank else 0.0)
         else:
             r5 = r10 = p10 = rr = ""
             source_hit5 = ""
@@ -132,6 +211,36 @@ def run() -> int:
         "passage_recall_at_10": statistics.mean(recalls10) if recalls10 else None,
         "passage_precision_at_10": statistics.mean(precisions10) if precisions10 else None,
         "passage_mrr_at_10": statistics.mean(reciprocal_ranks) if reciprocal_ranks else None,
+        "query_hit_rate_at_5": (
+            sum(1 for value in recalls5 if value > 0) / len(recalls5) if recalls5 else None
+        ),
+        "query_hit_rate_at_10": (
+            sum(1 for value in recalls10 if value > 0) / len(recalls10) if recalls10 else None
+        ),
+        "page_hit_rate_at_5_tolerance_1": (
+            sum(1 for value in page_recalls5 if value > 0) / len(page_recalls5)
+            if page_recalls5 else None
+        ),
+        "page_hit_rate_at_10_tolerance_1": (
+            sum(1 for value in page_recalls10 if value > 0) / len(page_recalls10)
+            if page_recalls10 else None
+        ),
+        "page_recall_at_5_tolerance_1": (
+            statistics.mean(page_recalls5) if page_recalls5 else None
+        ),
+        "page_recall_at_10_tolerance_1": (
+            statistics.mean(page_recalls10) if page_recalls10 else None
+        ),
+        "page_mrr_at_10_tolerance_1": (
+            statistics.mean(page_reciprocal_ranks) if page_reciprocal_ranks else None
+        ),
+        "metric_note": (
+            "passage_precision_at_10 is structurally bounded near 10% on this suite because "
+            "most questions have one gold chunk in a 10-slot result window. Page-tolerance "
+            "metrics treat a retrieved chunk within +/-1 page of a gold chunk in the same "
+            "document as relevant, because chunk boundaries split single answers. Follow-up "
+            "turns carry the previous question into retrieval."
+        ),
         "retrieval_latency_seconds": {"mean": statistics.mean(latencies) if latencies else None, "median": statistics.median(latencies) if latencies else None, "p95_nearest_rank": pct(.95), "max": max(latencies) if latencies else None},
         "minimum_available_ram_mb": round(min_available), "stop_reason": stop_reason,
         "by_category": {

@@ -2,7 +2,7 @@
 
 **Document version:** 2.1 (Aligned to Live Verified Build)
 
-**Status:** Reflects current offline implementation, 287 passing unit tests, live 10-case & 40-case verified benchmarks, deterministic citation re-alignment, and multi-sheet Excel reporting.
+**Status:** Reflects the current offline implementation: hybrid retrieval over ChromaDB + SQLite FTS5 with RRF fusion and mandatory ONNX BGE reranking, deterministic citation re-alignment, selective (risk-based) claim verification, 4-way source routing, a 4-day persistent cache, and a local/remote Ollama switcher. Validated by the in-tree test and evaluation tooling (`pytest`, `tests/eval_live_corpus.py`, `scripts/evaluate_retrieval.py`).
 
 **Product:** RND2 — Universal Offline Document Intelligence Platform
 
@@ -12,9 +12,9 @@
 
 **Backend:** FastAPI (`app/main.py`)
 
-**Frontend:** React 19 + Vite SPA (`app/frontend/`, primary); legacy Streamlit UI (`app/ui/`, optional)
+**Frontend:** React 19 + Vite SPA (`app/frontend/`, served at `/`)
 
-**Generative model:** Qwen 2.5 3B (local Ollama `qwen2.5:3b` in dev; bundled `bin/llama-server.exe` with `qwen2.5-3b-instruct-q3_k_s.gguf` in standalone mode, `n_ctx=4096`)
+**Generative model:** Qwen 2.5 3B via Ollama (`qwen2.5:3b`), switchable between a local PC profile and a remote LAN GPU profile (`OLLAMA_TARGET`); `MODEL_CONTEXT_TOKENS=5120`
 
 **Embedding model:** Zero-PyTorch ONNX INT8 `bge-small-en-v1.5` (`EMBEDDING_BACKEND=onnx`, primary) or `nomic-embed-text` through local Ollama
 
@@ -44,7 +44,7 @@ The implemented platform combines:
 
 * Hybrid retrieval across ChromaDB dense vectors and SQLite FTS5 BM25 keyword search.
 
-* Reciprocal Rank Fusion (RRF) and mandatory offline `BAAI/bge-reranker-v2-m3` cross-encoder reranking.
+* Reciprocal Rank Fusion (RRF) and mandatory offline ONNX INT8 BGE cross-encoder reranking (`BAAI/bge-reranker-base` by default).
 
 * Guaranteed per-document retrieval quotas and normalized source-attributed comparison tables for multi-document analysis.
 
@@ -56,9 +56,9 @@ The implemented platform combines:
 
 * Fail-closed numeric claim verification (`validate_numeric_claims`) with derived arithmetic support, percentage normalization, diagnostic `found_in_passages` tracking, and plain-English refusal/abstention normalization.
 
-* Expanded 4096-token model context window (`MODEL_CONTEXT_TOKENS=4096`), eliminating context overflow on long evidence sets.
+* Expanded 5120-token model context window (`MODEL_CONTEXT_TOKENS=5120`), eliminating context overflow on long evidence sets.
 
-* Multi-tier offline evaluation harness: 100-case automated test suite (`evaluation/scripts/run_rag_eval.py`), fast 10-case verification benchmark (`scripts/benchmark_10.py`), 40-case comprehensive benchmark (`scripts/benchmark_40.py`), and automated 7-tab Excel evaluation reporting (`scripts/generate_benchmark_excel.py`).
+* Offline evaluation tooling in the current tree: the `pytest` unit/integration suite, the live corpus evaluation (`tests/eval_live_corpus.py`, quick/full), and the labelled JSONL retrieval evaluation (`scripts/evaluate_retrieval.py`).
 
 * Defense-in-depth local security (loopback-only enforcement, upload magic-byte & zip-bomb checks, `defusedxml` XXE protection, parameterized SQLite).
 
@@ -84,13 +84,13 @@ Provide a domain-agnostic, offline document intelligence engine that understands
 
 7. Operate 100% offline on `127.0.0.1` with zero runtime downloads, zero external telemetry, and automated port conflict resolution (ports `11434` / `11435`).
 
-8. Maintain reproducible, cache-free offline benchmarks (100-case automated test suite, 10-case fast benchmark, 40-case comprehensive benchmark) with automated multi-sheet Excel evaluation reporting.
+8. Maintain reproducible, cache-free offline evaluation via the in-tree pytest suite, the live corpus evaluation (`tests/eval_live_corpus.py`), and the labelled retrieval evaluation (`scripts/evaluate_retrieval.py`).
 
 9. Guarantee sub-30-second total query response times on modest consumer CPU hardware (Intel Core i3, 4 physical cores, 8 GB RAM).
 
-10. Package the entire offline deliverable strictly under a 1.9 GB installer ceiling (achieving ~1.724 GB uncompressed assets).
+10. Keep the offline deliverable self-contained with a small runtime footprint (local ONNX embedding/reranker assets plus Ollama models), with zero runtime downloads.
 
-11. Support a full 4096-token model context window (`MODEL_CONTEXT_TOKENS=4096`, `n_ctx=4096`) to eliminate context truncation errors on dense multi-passage evidence sets.
+11. Support a full 5120-token model context window (`MODEL_CONTEXT_TOKENS=5120`) to eliminate context truncation errors on dense multi-passage evidence sets.
 
 ### 2.3 Non-Goals
 
@@ -186,13 +186,15 @@ The implemented retrieval flow runs in fixed order:
 
 1. **Model-driven query understanding (`qwen2.5:3b`, `format="json"`, `num_predict=120`)** → extracts `standalone_query`, `intent`, `search_queries`, and `target_entities` (with clean raw-query fallback if Ollama is unavailable or returns non-JSON).
 
-2. **Hybrid retrieval** → ChromaDB dense cosine search (`nomic-embed-text`) + SQLite FTS5 BM25 keyword search (full OR, rare-term, and phrase routes) across `search_queries`, plus per-document retrieval (`document_id=...`) for multi-document comparisons.
+2. **Hybrid retrieval** → ChromaDB dense cosine search (configured embedder: ONNX `bge-small-en-v1.5` by default, or `nomic-embed-text` via Ollama) + SQLite FTS5 BM25 keyword search (full OR, rare-term, and phrase routes) across `search_queries`, plus per-document retrieval (`document_id=...`) for multi-document comparisons.
 
-3. **Reciprocal Rank Fusion (RRF, `k=60`)** → fuses dense, keyword, and hybrid ranks.
+3. **Retrieval-only query variants (`app/retrieval/query_rewrite.py`)** → applied **only** in the unscoped path of `store.search()` (no document/section/type/page filter). Up to two rewrites strip document scaffolding (`according to X`, `named in the Y report`) and split multi-period comparison questions into per-period variants; each variant is searched alongside the original and merged by best similarity. The original keeps weight `1.0` while each variant is weighted `0.94`, so the original query always dominates and no new entity, number, or relation is introduced.
 
-4. **Mandatory BGE cross-encoder (`BAAI/bge-reranker-v2-m3`, `local_files_only=True`)** → rescores top candidates (blended `0.7` BGE + `0.3` deterministic cues). Missing model or dependency fails loudly (`GET /health` reports degraded; `POST /chat` returns HTTP `503`) rather than silently degrading.
+4. **Reciprocal Rank Fusion (RRF, `k=60`)** → fuses dense, keyword, and hybrid ranks. The three route weights (`RRF_DENSE_WEIGHT` / `RRF_LEXICAL_WEIGHT` / `RRF_HYBRID_WEIGHT`) are configurable and default to equal `1.0` / `1.0` / `1.0`.
 
-5. **Evidence selection (`app/retrieval/evidence_selector.py`)** → balances relevance, query-term coverage, redundancy penalty, and guaranteed `per_document_min` quotas on comparison queries.
+5. **Mandatory BGE cross-encoder (default ONNX `bge-reranker-base`, `local_files_only=True`)** → rescores top candidates (blended `0.7` BGE + `0.3` deterministic cues). Missing model or dependency fails loudly (`GET /health` reports degraded; `POST /chat` returns HTTP `503`) rather than silently degrading.
+
+6. **Evidence selection (`app/retrieval/evidence_selector.py`)** → balances relevance, query-term coverage, redundancy penalty, and guaranteed `per_document_min` quotas on comparison queries.
 
 ### 6.5 Multi-Layer Caching
 
@@ -202,7 +204,7 @@ Implemented in `app/cache/manager/__init__.py` with SQLite persistence:
 
 * `SEMANTIC_ANSWER_CACHE_ENABLED=false` by default to prevent false reuse across subtly different questions.
 
-* `evaluation/scripts/run_rag_eval.py` defaults to `disable_cache=True` so benchmark runs measure true cold performance.
+* The retrieval evaluation (`scripts/evaluate_retrieval.py`) calls the retrieval stack directly (`search` + `rank_candidates`), so it measures retrieval independently of the answer cache.
 
 * **Explicit cache purging:** Complete in-memory (`clear()`) and SQLite cache clearing (`db_cache_clear()`) APIs allow deterministic test and benchmark resets without database re-initialization.
 
@@ -214,7 +216,7 @@ Implemented in `app/cache/manager/__init__.py` with SQLite persistence:
 
 * **Deterministic Citation Re-Alignment (`realign_numeric_citations` in `app/rag/citations.py`):** Small local LLMs (`qwen2.5:3b`) frequently extract correct numerical data from retrieved evidence but misattribute the citation marker (e.g. citing `[4]` when the figure appeared in passage `[1]`, or citing the last passage index). The pipeline runs bidirectional citation re-alignment during draft refinement (`_refine_generated_draft`) and as an active recovery step before validation in `_answer_one()`. It scans substantive numbers in each sentence, searches candidate retrieved passages with number matching and lexical term overlap, and deterministically re-aligns the citation to the exact evidence passage (`[1]`) that truthfully grounds the claim.
 
-* **Fail-Closed Numeric Claim Validation & Diagnostic Recovery (`app/rag/answer_validator.py`):**
+* **Fail-Closed Numeric Claim Validation & Diagnostic Recovery (`app/rag/answer_validator.py`):** Shared numeric scale parsing, unit-multiplier handling, and section/figure/table label stripping live in `app/rag/numeric_utils.py` (used by both `citations.py` and `answer_validator.py`).
   * Strips parenthetical citations (e.g. `(Page 2)`, `(p. 5)`) so page numbers are not mistakenly treated as unsupported financial figures.
   * Canonicalizes numbers, decimals, percentages, commas, and currencies; normalizes `%` and `percent` syntax.
   * Verifies numeric values and table units against cited passages and question-supplied premises.
@@ -224,11 +226,11 @@ Implemented in `app/cache/manager/__init__.py` with SQLite persistence:
 
 * **Clean Immediate Abstention (`app/rag/chat.py`):** Unmatched question anchor detection (`_has_unmatched_question_anchor`) paired with expanded refusal cues (`_DENIAL_CUE`, including `provide`, `state`, `specify`, `give`, `disclose`) intercepts model denial drafts and immediately returns `ABSTENTION` (`"No relevant information was found in the uploaded documents."`, `status="insufficient_evidence"`, `abstained=True`), preventing internal refusal boilerplate leaks.
 
-* **Expanded Context Budget:** Configured with `MODEL_CONTEXT_TOKENS=4096` and `n_ctx=4096` in `llama-server.exe`, eliminating context-length overflow errors (`400 Bad Request: request exceeds n_ctx`) on large evidence contexts.
+* **Expanded Context Budget:** Configured with `MODEL_CONTEXT_TOKENS=5120`, eliminating context-length overflow errors on large evidence contexts.
 
 * **OCR Typo Normalization:** Automatically normalizes common OCR scanning discrepancies (such as `milion` -> `million`) in financial and numeric statements.
 
-* **Optional LLM verification:** `VERIFY_ANSWERS=false` by default to avoid doubling 3B CPU latency; programmatic claim extraction (`extract_structured_claims`) runs on every answer.
+* **Selective LLM verification (`VERIFICATION_MODE=selective`, default):** Deterministic claim extraction/grounding (`extract_structured_claims`) runs on every answer; a second LLM verification pass (`verify_claims`) **reuses the same `qwen2.5:3b` model (no separate verifier model)** only for risky drafts (conflicting evidence, comparison/calculation/scenario questions, numeric comparisons, uncertain sufficiency, low evidence coverage, or weak deterministic claim support). `VERIFICATION_MODE ∈ {off, selective, always}`; the legacy `VERIFY_ANSWERS` switch still overrides the mode (`true` → `always`, `false` → `off`).
 
 ### 6.7 Multi-Document Comparison (PRD §6.11)
 
@@ -247,8 +249,7 @@ Implemented across `app/retrieval/store.py`, `app/retrieval/evidence_selector.py
 | **Language** | Python 3.11 + JavaScript/React 19 | 
 | **API** | FastAPI + Uvicorn (bound to `127.0.0.1`) | 
 | **Primary UI** | React 19 + Vite SPA (`app/frontend/`, served at `/`) | 
-| **Legacy UI (Optional)** | Streamlit (`app/ui/streamlit_app.py`) | 
-| **Local inference runtime** | Ollama (dev default) or bundled `llama-server.exe` (`LLM_BACKEND=llama_cpp`, `<1.9 GB` `.exe` mode), serialized via `_MODEL_SLOT` | 
+| **Local inference runtime** | Ollama (local PC or remote LAN GPU profile via `OLLAMA_TARGET`), with serialized inference (`_MODEL_SLOT` `BoundedSemaphore`, `INFERENCE_CONCURRENCY=1`) | 
 | **Only generative LLM** | `qwen2.5:3b` (used for both JSON query understanding and grounded answer generation) | 
 | **Embedding model** | `nomic-embed-text` (Ollama mode) or INT8 ONNX `bge-small-en-v1.5` (`EMBEDDING_BACKEND=onnx`, `app/retrieval/onnx_embedder.py`) | 
 | **Vector database** | ChromaDB (`PersistentClient`, `anonymized_telemetry=False`) | 
@@ -262,34 +263,25 @@ Implemented across `app/retrieval/store.py`, `app/retrieval/evidence_selector.py
 
 ## 8. Evaluation Requirements
 
-* **Offline evaluation harness (`evaluation/scripts/run_rag_eval.py`):** Runs against the 100-case dataset (`evaluation/datasets/generated_questions.json` & `verified_ground_truth.json`), computes deduplicated `nDCG@5` (strictly bounded in `[0, 1]`), `P@K`, `R@K`, `MRR`, answer accuracy, completeness, citation accuracy, abstention rate, and cold latency (`disable_cache=True` by default).
+* **Unit / integration suite (`pytest`):** The in-tree `tests/` suite exercises ingestion, retrieval, fusion, context-budget enforcement, claim verification, comparison reasoning, security, and API behavior. It is the primary regression gate; new modules `tests/test_context_budget_enforcement.py` and `tests/test_retrieval_fusion_and_window.py` cover context budgeting and lexical-window scoring.
 
-* **Fast 10-Case Verification Benchmark (`scripts/benchmark_10.py`):** Verifies 10 core ground-truth scenarios (executive officers, acquisitions, numerical revenue figures, platform names, gross margins, and precision unanswerables), reporting retrieval hit rate (100%), accuracy rate, citation compliance (100%), and latency.
+* **Live corpus evaluation (`tests/eval_live_corpus.py`):** Runs the full RND2 workflow against the real uploaded corpus (no synthetic documents) with the backend live. Supports a full run and a `--quick` subset, scoring, per question, retrieved chunks/pages, the actual answer, citation correctness, final status, cache-hit consistency, response time, and failure reason; results are written to JSON under `evaluation/live_results/`.
 
-* **Comprehensive 40-Question Benchmark Suite (`scripts/benchmark_40.py`):** Evaluates 40 verified cases across 4 distinct functional batches:
-  * **Batch 1 (Financial & Corporate Extractions):** Annual report facts, executive officers, yearend backlog, analytics portions, comparisons, and negative controls.
-  * **Batch 2 (Invoices, Literature & Structured Extensions):** Seller entities, GST registration numbers, HSN codes, Carfax estate locations, Demeter arrival details, tax rate comparisons, and missing passport number abstentions.
-  * **Batch 3 (Complex Numerical Scenarios & Calculations):** Gross settlement charges, pre-tax sales values, Maharashtra tax breakdowns, Whitby arrival narratives, warranty support durations, and promotional discount code abstentions.
-  * **Batch 4 (Multi-Hop Cross-Period Comparisons & Negative Constraints):** Year-over-year revenue differences, backlog growth calculations, EPS differences, and corporate secretary severance abstentions.
+* **Labelled retrieval evaluation (`scripts/evaluate_retrieval.py`):** Evaluates local retrieval against a user-labelled JSONL question set (`{"question": ..., "relevant_chunk_ids": [...]}`), reporting `recall@k`, `precision@k`, and `MRR`. It calls the retrieval stack directly, so Ollama/ChromaDB must be running locally first.
 
-* **Automated Multi-Sheet Excel Evaluation Reporting (`scripts/generate_benchmark_excel.py`):** Generates publication-ready `RAG_Benchmark_40_Questions_Evaluation_Report.xlsx` with 7 styled sheets:
-  1. *Executive Summary*: High-level metrics, overall hit rate, citation compliance, accuracy, and batch breakdowns.
-  2. *Master Table*: All 40 test cases with questions, expected answers, actual answers, citations, and evaluation status.
-  3. *Batch 1–4 Tabs*: Dedicated sheets for each test batch.
-  4. *Response Time Analysis*: Granular per-question latency metrics separating retrieval time, generation time, and total latency.
+* **Excel reporting helper (`scripts/generate_benchmark_excel.py`):** Present in the tree and writes `RAG_Benchmark_40_Questions_Evaluation_Report.xlsx`. Note: it loads benchmark result JSON and ground-truth files from the `evaluation/` directory, which is **no longer shipped**, so it must be pointed at re-generated result files before it can produce a report.
 
-* **Re-validation requirement:** Any code or model change must be re-benchmarked locally on the target Ollama + BGE machine before client sign-off; unit tests alone do not certify end-to-end RAG accuracy.
+* **Re-validation requirement:** Any code or model change must be re-validated locally on the target Ollama + BGE machine before client sign-off; unit tests alone do not certify end-to-end RAG accuracy.
 
 ## 9. Performance and Resource Controls (< 30s Target)
 
 * **Sub-30s Total Response Time Mandate:** On standard 4-core consumer CPU hardware (Intel Core i3, 8 GB RAM), total query response time must remain strictly `< 30s` across factual, numerical, comparative, and unanswerable questions.
 
-* **CPU Inference Optimization:** Embedded `llama-server.exe` runs with tuned threading, priority, and 4096 context tokens:
-  `-c 4096 -t {cpu_count} -tb {cpu_count} -b 512 -ub 256 --prio 1 -np 1`
+* **CPU Inference Optimization:** Inference is serialized and thread-bounded via `LLM_THREADS=3` / `ONNX_THREADS=3` (capped to available CPUs) and `INFERENCE_CONCURRENCY=1`. No bundled `llama-server.exe` launcher is present in the current tree.
 
-* **Dynamic Port Conflict Resolution:** Inference clients automatically detect and reuse active `llama-server` or `Ollama` instances on port `11434` or dedicated port `11435`.
+* **Local / Remote Ollama Targets:** `OLLAMA_TARGET` selects a local PC profile (`OLLAMA_LOCAL_HOST`, default `http://127.0.0.1:11434`) or a remote LAN GPU profile (`OLLAMA_REMOTE_HOST`), switchable at runtime via `GET/POST /admin/ollama-target`.
 
-* **Bounded Context Budget:** Prompt context is strictly budgeted (`MAX_CONTEXT_CHARS=5000`, `ANSWER_MAX_TOKENS=256`, `MODEL_CONTEXT_TOKENS=4096`) to keep prompt processing within 2–4s and generation within 8–14s on CPU while preventing context overflow.
+* **Bounded Context Budget:** Prompt context is strictly budgeted (`MAX_CONTEXT_CHARS=9200`, `ANSWER_MAX_TOKENS=480`, `MODEL_CONTEXT_TOKENS=5120`) to keep prompt processing within 2–4s and generation within 8–14s on CPU while preventing context overflow.
 
 * **Fast Rule-Based Query Planning:** `LLM_QUERY_UNDERSTANDING_ENABLED=false` by default activates deterministic vocabulary-assisted query planning, eliminating a 28s LLM pre-retrieval roundtrip.
 
@@ -305,7 +297,7 @@ Implemented across `app/retrieval/store.py`, `app/retrieval/evidence_selector.py
 
 * **SQL & UI safety:** All SQLite queries are parameterized with column allow-listing; React renders Markdown via `react-markdown` + `remark-gfm` without raw HTML injection; CORS restricts origins to local loopback ports with explicit methods (`GET, POST, DELETE, OPTIONS`) and headers.
 
-* **Clean client packaging:** Client release archives must exclude `.env`, `__pycache__/`, `data/uploads/*`, `data/chroma_db/*`, `data/metadata/*`, `data/extracted/*`, `data/logs/*`, and internal `evaluation/audit/` dumps, shipping only `.env.example` and `.gitkeep` directory placeholders.
+* **Clean client packaging (`RND2_optimized.zip`):** Client release archives must exclude `.env`, `__pycache__/`, `data/uploads/*`, `data/chroma_db/*`, `data/metadata/*`, `data/extracted/*`, `data/logs/*`, and internal audit dumps, shipping only `.env.example` and `.gitkeep` directory placeholders.
 
 ## 11. User Interface and API Requirements
 
@@ -317,46 +309,43 @@ Implemented across `app/retrieval/store.py`, `app/retrieval/evidence_selector.py
 
   * `POST /documents/upload`, `GET /documents`, `DELETE /documents/{document_id}` — atomic staged ingestion and document lifecycle.
 
-  * `GET /jobs`, `GET /jobs/{job_id}`, `POST /jobs/{job_id}/retry`, `POST /jobs/{job_id}/cancel`, `DELETE /jobs/{job_id}` — durable job queue management.
+  * `GET /jobs`, `GET /jobs/{job_id}`, `POST /jobs/{job_id}/retry`, `POST /jobs/{job_id}/cancel`, `POST /jobs/{job_id}/delete`, `DELETE /jobs/{job_id}/delete`, `DELETE /jobs/{job_id}` — durable job queue management and ingestion-history deletion (preserving the indexed document).
 
-  * `POST /chat`, `GET/DELETE /chat/sessions` — grounded Q&A returning structured `sources`, `claims`, `retrieval` (including `query_understanding`), `field_observations`, `field_comparisons`, `comparison_table`, and `comparison_markdown`, returning HTTP `503` on Ollama or reranker unavailability.
+  * `POST /admin/reconcile`, `GET /admin/recovery-events` — opt-in metadata/ChromaDB reconciliation and FTS mismatch recovery events.
+
+  * `GET /admin/ollama-target`, `POST /admin/ollama-target` — read and switch the active local/remote Ollama profile.
+
+  * `POST /chat`, `GET /chat/sessions`, `GET /chat/sessions/{session_id}`, `DELETE /chat/sessions/{session_id}` — grounded Q&A (`scope_mode` defaults to `"auto"`) returning structured `sources`, `claims`, `retrieval` (including `query_understanding`), `field_observations`, `field_comparisons`, `comparison_table`, and `comparison_markdown`, returning HTTP `503` on Ollama or reranker unavailability.
 
 ## 12. Implementation Status Matrix (Honest Traceability)
 
 | Capability | Status Label | Notes | 
 | ----- | ----- | ----- | 
-| Multi-format ingestion, zip-bomb & `defusedxml` checks | **Implemented / Unit-tested** | 26 extensions supported; 287 unit tests passing; `.doc/.xls/.ppt/.epub/.odp` out of scope | 
+| Multi-format ingestion, zip-bomb & `defusedxml` checks | **Implemented / Unit-tested** | 26 extensions supported; covered by the in-tree pytest suite; `.doc/.xls/.ppt/.epub/.odp` out of scope | 
 | Content-only document classification (`classify.py`) | **Implemented / Unit-tested** | Filename bias removed; layout and text heuristics verified | 
 | Model-driven JSON query understanding (`qwen2.5:3b`) | **Implemented / Unit-tested** | Fast rule-based planner active by default; deep model path unit-tested | 
-| Hybrid retrieval (Chroma + FTS5 + RRF + mandatory BGE) | **Implemented / Unit-tested** | `/health` verifies BGE; `/chat` returns HTTP `503` on outage; 100% retrieval hit rate on benchmarks | 
+| Hybrid retrieval (Chroma + FTS5 + RRF + mandatory BGE) | **Implemented / Unit-tested** | `/health` verifies BGE; `/chat` returns HTTP `503` on outage | 
+| Retrieval query rewriting (`app/retrieval/query_rewrite.py`) | **Implemented / Unit-tested** | Unscoped-path-only variants (max 2; variant weight `0.94` vs original `1.0`); no new entity/number/relation introduced | 
 | Multi-doc comparison quotas & normalized tables (§6.11) | **Implemented / Unit-tested** | Round-robin per-document quotas & currency/period alignment verified | 
 | Citation, numeric, and abstention guardrails | **Implemented / Unit-tested / Verified Live** | Decimal/initial/filename splitting, derived arithmetic, `%`/`percent` normalization, and refusal classification verified | 
 | Deterministic citation re-alignment (`realign_numeric_citations`) | **Implemented / Unit-tested / Verified Live** | Automatically corrects small-model citation misattributions (e.g. `[4]` -> `[1]`) before fail-closed validation | 
-| React 19 / Vite SPA + FastAPI backend | **Implemented** | Legacy Streamlit UI remains optional under `app/ui/` | 
-| 100-case evaluation harness (`run_rag_eval.py`) | **Implemented / Unit-tested** | Deduplicated `nDCG@5` + `disable_cache=True` default | 
-| 10-case fast benchmark (`benchmark_10.py`) | **Implemented / Verified Live** | 100% retrieval hit rate, 100% citation compliance, zero RAM leakage | 
-| 40-case comprehensive benchmark (`benchmark_40.py`) | **Implemented / Verified Live** | 4 balanced batches across financial, invoices, complex scenarios, and comparisons | 
-| Automated 7-sheet Excel evaluation reporter | **Implemented / Verified Live** | Produces `RAG_Benchmark_40_Questions_Evaluation_Report.xlsx` with latency & accuracy breakdowns | 
+| Selective claim verification (`VERIFICATION_MODE=selective`) | **Implemented / Unit-tested** | Deterministic claim grounding runs on every answer; the second LLM pass reuses the same `qwen2.5:3b` only for risky drafts; legacy `VERIFY_ANSWERS` override honored | 
+| React 19 / Vite SPA + FastAPI backend | **Implemented** | SPA served at `/`; connects to the FastAPI backend | 
+| Live corpus evaluation (`tests/eval_live_corpus.py`) | **Implemented** | Full and `--quick` runs against the real uploaded corpus; JSON results under `evaluation/live_results/` | 
+| Labelled retrieval evaluation (`scripts/evaluate_retrieval.py`) | **Implemented** | `recall@k`, `precision@k`, `MRR` over a user-labelled JSONL set | 
 | SSE token streaming & `chat.py` module split | **Planned** | Next optimization for perceived latency & maintainability | 
 | Optional LangGraph wrapper & offline DeepEval suite | **Planned** | Only if multi-agent loops or DeepEval reporting are required |
 
-### 12.1 Standalone `< 1.9 GB` Windows Installer (`packaging/windows/`)
+### 12.1 Windows Packaging and Client Archive
 
-* **Single offline installer (`RND2_Setup.exe`, ~1.76–1.85 GB):** Built via `packaging/windows/build_windows_exe.ps1` using `requirements-exe.txt` (zero PyTorch/Streamlit), PyInstaller `--onedir` (`packaging/windows/rnd2.spec`, `launcher.py`), and Inno Setup (`packaging/windows/installer.iss`, `lzma2/ultra64`).
-* **Smart Port Conflict Resolution & Context Sizing (`packaging/windows/launcher.py`):** Automatically tests whether port `11434` is bound by Ollama. If busy, dynamically launches `bin/llama-server.exe` on dedicated port `11435` with `n_ctx=4096` and sets `OLLAMA_BASE_URL="http://127.0.0.1:11435"`, preventing connection drops, model-not-found errors, or context truncation.
-* **Audited Offline Asset Footprint (Strictly < 1.9 GB):**
-  * `bin/llama-server.exe` (+ CPU DLLs): 62.63 MB
-  * `models/llm/qwen2.5-3b-instruct-q3_k_s.gguf`: 1,386.98 MB
-  * `models/reranker/bge-reranker-base-int8/`: 282.67 MB
-  * `models/embeddings/bge-small-en-v1.5-int8/`: 33.12 MB
-  * **Total Uncompressed Runtime Assets:** 1,765.40 MB (1.724 GB) — ~180 MB under the 1.9 GB budget.
-* **Fast Verification & Comprehensive Latency Benchmarks:** Includes `scripts/benchmark_10.py` and `scripts/benchmark_40.py` verifying core ground-truth cases across accuracy, retrieval hits, numeric claim validation, and execution times, paired with `scripts/generate_benchmark_excel.py` for client reporting.
+* The standalone Windows installer/packaging suite (`packaging/windows/`: `launcher.py`, `rnd2.spec`, `installer.iss`, `build_windows_exe.ps1`, `env.exe.template`) and `requirements-exe.txt` are **not present in the current tree**. No `RND2_Setup.exe` installer and no bundled `bin/llama-server.exe` or GGUF model are shipped; do not assume an installer exists.
+* The current release deliverable is the source archive `RND2_optimized.zip`. Local inference runs through Ollama (local PC or remote LAN GPU profile) with local ONNX embedding and reranking assets.
 * **Hygiene & Guardrail Updates:** Bare citation-only replies (`[1], [2], [3], [4]`) are rejected (`abstained=True`); dead/unreferenced modules and stale artifacts have been removed.
 
 ### 12.2 Phase 2–2.2 Implemented Addendum (Universal Intelligence, 4-Day Cache Purge & Dual Ollama Switcher)
 
 * **Four-Way Source Routing (`scope_mode="auto"` Default):**
-  * `ChatRequest.scope_mode` defaults to `"auto"` ([main.py](file:///c:/Users/Admin/Downloads/chatty-main/chatty-main/app/main.py#L43)) and classifies every turn into `general_knowledge`, `single_document`, `multi_document`, or `mixed_document_and_general` ([planner.py](file:///c:/Users/Admin/Downloads/chatty-main/chatty-main/app/rag/planner.py)), backed by Stage-2 BGE `semantic_relevance_probe` ([store.py](file:///c:/Users/Admin/Downloads/chatty-main/chatty-main/app/retrieval/store.py#L317-L368)).
+  * `ChatRequest.scope_mode` defaults to `"auto"` ([main.py](file:///c:/Users/Admin/Downloads/chatty-main/chatty-main/app/main.py#L48)) and classifies every turn into `general_knowledge`, `single_document`, `multi_document`, or `mixed_document_and_general` ([planner.py](file:///c:/Users/Admin/Downloads/chatty-main/chatty-main/app/rag/planner.py)), backed by Stage-2 BGE `semantic_relevance_probe` ([store.py](file:///c:/Users/Admin/Downloads/chatty-main/chatty-main/app/retrieval/store.py#L317-L368)).
   * Prevents common/stray vocabulary false positives on general questions while recovering paraphrased document-relevant questions, preserving explicit scope (`general`, `selected`, `compare`, `collection`), follow-up inheritance, and ambiguity clarification.
 * **Mixed-Source Answering & Claim Provenance:**
   * Supports general-knowledge chat with 0 or unrelated documents without retrieval, plus blended `mixed_document_and_general` answers separating `document_supported`, `general_knowledge`, and `model_interpretation` claim provenance tags ([chat.py](file:///c:/Users/Admin/Downloads/chatty-main/chatty-main/app/rag/chat.py)).
@@ -368,5 +357,3 @@ Implemented across `app/retrieval/store.py`, `app/retrieval/evidence_selector.py
 * **Switchable Local PC <-> Remote GPU Ollama Profiles & Legacy GGUF Removal:**
   * Added `OLLAMA_TARGET` (`local` | `remote`), `OLLAMA_LOCAL_HOST`, `OLLAMA_REMOTE_HOST`, `scripts/switch_ollama.py`, `run.py --ollama`, and `GET/POST /admin/ollama-target` ([ollama.py](file:///c:/Users/Admin/Downloads/chatty-main/chatty-main/app/retrieval/ollama.py), [main.py](file:///c:/Users/Admin/Downloads/chatty-main/chatty-main/app/main.py)).
   * Removed unused `models/llm/qwen2.5-3b-instruct-q3_k_s.gguf` (`1.354 GiB` reclaimed).
-* **Universal Benchmark Suite (`evaluation/benchmark_100_universal/`):**
-  * Added [benchmark_100.jsonl](file:///c:/Users/Admin/Downloads/chatty-main/chatty-main/evaluation/benchmark_100_universal/benchmark_100.jsonl) and [run_benchmark_100.py](file:///c:/Users/Admin/Downloads/chatty-main/chatty-main/evaluation/benchmark_100_universal/run_benchmark_100.py) covering all 20 indexed corpus documents plus comparison, calculation, missing-evidence abstention, and universal general chat.

@@ -21,5 +21,7 @@ pytest>=8
 httpx>=0.27
 python-multipart>=0.0.9
 defusedxml>=0.7.1,<1
+# Optional: only needed by scripts/stage_offline_assets.py to (re)download ONNX assets.
+huggingface_hub>=0.23,<1
 # Optional non-ONNX reranker:
 # sentence-transformers>=3.0,<6

@@ -243,7 +243,7 @@ def add(records, progress_callback=None):
         len(records), batch_size, total_embed_seconds, total_write_seconds
     )
 
-def search_dense(question, owner_id="local", limit=None, document_id=None, document_ids=None, section_heading=None, content_type=None):
+def search_dense(question, owner_id="local", limit=None, document_id=None, document_ids=None, section_heading=None, content_type=None, page_start=None, page_end=None):
     """Run the dense Chroma route independently of lexical retrieval."""
     from app.ingestion.chunk_metadata import normalize_hit_metadata
     try:
@@ -283,6 +283,13 @@ def search_dense(question, owner_id="local", limit=None, document_id=None, docum
             clauses.append({"section_heading": str(section_heading)})
         if content_type:
             clauses.append({"content_type": str(content_type)})
+        if page_start is not None or page_end is not None:
+            page_range = {}
+            if page_start is not None:
+                page_range["$gte"] = int(page_start)
+            if page_end is not None:
+                page_range["$lte"] = int(page_end)
+            clauses.append({"page_number": page_range})
         where_clause = {"$and": clauses} if len(clauses) > 1 else clauses[0]
         t_vec0 = time.perf_counter()
         response = c.query(
@@ -373,7 +380,7 @@ def semantic_relevance_probe(
     }
 
 
-def search_keyword(question, owner_id="local", limit=None, document_id=None, document_ids=None, section_heading=None, content_type=None):
+def search_keyword(question, owner_id="local", limit=None, document_id=None, document_ids=None, section_heading=None, content_type=None, page_start=None, page_end=None):
     """Run the SQLite FTS5 route independently; it does not require Chroma/Ollama."""
     from app.ingestion.chunk_metadata import normalize_hit_metadata
     question_terms = _query_terms(question)
@@ -400,6 +407,18 @@ def search_keyword(question, owner_id="local", limit=None, document_id=None, doc
     if content_type:
         ct_l = str(content_type).strip().lower()
         fts_hits = [h for h in fts_hits if str(h.get("content_type") or "paragraph").lower() == ct_l]
+    if page_start is not None or page_end is not None:
+        low = int(page_start) if page_start is not None else None
+        high = int(page_end) if page_end is not None else None
+
+        def _in_page_range(hit) -> bool:
+            page = hit.get("page_number")
+            if page is None:
+                return False
+            page = int(page)
+            return (low is None or page >= low) and (high is None or page <= high)
+
+        fts_hits = [h for h in fts_hits if _in_page_range(h)]
     for rank, fts_hit in enumerate(fts_hits, 1):
         lexical_similarity = _weighted_lexical_similarity(weights, fts_hit["text"])
         meta = normalize_hit_metadata({
@@ -420,6 +439,8 @@ def search_keyword(question, owner_id="local", limit=None, document_id=None, doc
             "page_start": fts_hit.get("page_start"),
             "page_end": fts_hit.get("page_end"),
             "section_heading": fts_hit.get("section_heading"),
+            "section_id": fts_hit.get("section_id"),
+            "parent_section_id": fts_hit.get("parent_section_id"),
             "content_type": fts_hit.get("content_type"),
             "table_id": fts_hit.get("table_id"),
             "table_metadata_json": fts_hit.get("table_metadata_json"),
@@ -436,63 +457,115 @@ def search_keyword(question, owner_id="local", limit=None, document_id=None, doc
     return results[:limit] if limit else results
 
 
-def search(question, owner_id="local", document_id=None, document_ids=None, section_heading=None, content_type=None):
-    """Merge independently generated dense and lexical candidates, optionally filtered by doc/docs/section/type."""
+def search(question, owner_id="local", document_id=None, document_ids=None, section_heading=None, content_type=None, page_start=None, page_end=None):
+    """Merge independently generated dense and lexical candidates, optionally filtered by doc/docs/section/type/page.
+
+    When the question is unscoped, up to two retrieval-only rewrites (document
+    scaffolding removed, multi-period comparisons split) are searched as well and
+    merged by best similarity. The original query always dominates because its
+    score is left unscaled while rewrites are multiplied by a small factor.
+    """
     lexical_weight = max(0.0, min(1.0, float(settings.hybrid_lexical_weight)))
-    try:
-        dense_hits = search_dense(
-            question, owner_id=owner_id, document_id=document_id,
-            document_ids=document_ids, section_heading=section_heading, content_type=content_type,
-        )
-    except TypeError:
-        dense_hits = search_dense(
-            question, owner_id=owner_id, document_id=document_id,
-            section_heading=section_heading, content_type=content_type,
-        )
-    try:
-        keyword_hits = search_keyword(
-            question, owner_id=owner_id, document_id=document_id,
-            document_ids=document_ids, section_heading=section_heading, content_type=content_type,
-        )
-    except TypeError:
-        keyword_hits = search_keyword(
-            question, owner_id=owner_id, document_id=document_id,
-            section_heading=section_heading, content_type=content_type,
-        )
-    merged = {}
-    question_terms = _query_terms(question)
-    weights, _frequencies, _total_chunks = _query_term_stats(question_terms)
+    variants: list[str] = []
+    if (
+        not document_id and not document_ids and not section_heading
+        and not content_type and page_start is None and page_end is None
+    ):
+        try:
+            from app.retrieval.query_rewrite import retrieval_query_variants
+            variants = retrieval_query_variants(question)
+        except Exception:  # noqa: BLE001 - rewriting must never break retrieval
+            variants = []
+    query_texts = [(question, 1.0)] + [(value, 0.94) for value in variants]
 
-    for hit in dense_hits:
-        item = dict(hit)
-        lexical = _weighted_lexical_similarity(weights, item.get("text", ""))
-        item["lexical_similarity"] = lexical
-        item["similarity"] = (
-            (1 - lexical_weight) * float(item.get("semantic_similarity") or 0)
-            + lexical_weight * lexical
-        )
-        merged[item["id"]] = item
-
-    for hit in keyword_hits:
-        key = hit["id"]
-        if key in merged:
-            # Preserve dense metadata and attach the independently produced FTS rank.
-            merged[key]["keyword_rank"] = hit.get("keyword_rank")
-            merged[key]["lexical_similarity"] = hit.get("lexical_similarity")
-            merged[key]["similarity"] = (
-                (1 - lexical_weight) * float(merged[key].get("semantic_similarity") or 0)
-                + lexical_weight * float(hit.get("lexical_similarity") or 0)
+    def _single_query_hits(q_text, q_weight):
+        try:
+            dense_hits = search_dense(
+                q_text, owner_id=owner_id, document_id=document_id,
+                document_ids=document_ids, section_heading=section_heading, content_type=content_type,
+                page_start=page_start, page_end=page_end,
             )
-        else:
+        except TypeError:
+            dense_hits = search_dense(
+                q_text, owner_id=owner_id, document_id=document_id,
+                section_heading=section_heading, content_type=content_type,
+            )
+        try:
+            keyword_hits = search_keyword(
+                q_text, owner_id=owner_id, document_id=document_id,
+                document_ids=document_ids, section_heading=section_heading, content_type=content_type,
+                page_start=page_start, page_end=page_end,
+            )
+        except TypeError:
+            keyword_hits = search_keyword(
+                q_text, owner_id=owner_id, document_id=document_id,
+                section_heading=section_heading, content_type=content_type,
+            )
+        question_terms = _query_terms(q_text)
+        weights, _frequencies, _total_chunks = _query_term_stats(question_terms)
+        local = {}
+        for hit in dense_hits:
             item = dict(hit)
-            # An FTS-only hit has no semantic component.
-            item["similarity"] = lexical_weight * float(item.get("lexical_similarity") or 0)
-            merged[key] = item
+            lexical = _weighted_lexical_similarity(weights, item.get("text", ""))
+            item["lexical_similarity"] = lexical
+            item["similarity"] = (
+                (1 - lexical_weight) * float(item.get("semantic_similarity") or 0)
+                + lexical_weight * lexical
+            ) * q_weight
+            local[item["id"]] = item
+        for hit in keyword_hits:
+            key = hit["id"]
+            lexical = float(hit.get("lexical_similarity") or 0)
+            if key in local:
+                local[key]["keyword_rank"] = hit.get("keyword_rank")
+                local[key]["lexical_similarity"] = lexical
+                local[key]["similarity"] = (
+                    (1 - lexical_weight) * float(local[key].get("semantic_similarity") or 0)
+                    + lexical_weight * lexical
+                ) * q_weight
+            else:
+                item = dict(hit)
+                item["similarity"] = lexical_weight * lexical * q_weight
+                local[key] = item
+        return local
+
+    merged: dict[str, dict] = {}
+    for q_text, q_weight in query_texts:
+        for key, item in _single_query_hits(q_text, q_weight).items():
+            current = merged.get(key)
+            if current is None:
+                merged[key] = item
+                continue
+            # Keep the payload with the stronger blended score, but preserve the
+            # best route rank seen for this chunk across every query variant. A
+            # year/entity rewrite often finds the exact answer at dense rank 2-5
+            # while the original phrasing buries it at rank 40; discarding that
+            # rank with the lower-similarity payload made the rewrite useless for
+            # route-strong promotion into the cross-encoder window.
+            if float(item.get("similarity") or 0) > float(current.get("similarity") or 0):
+                keep, other = item, current
+            else:
+                keep, other = current, item
+            for rank_key in ("dense_rank", "keyword_rank"):
+                ranks = [
+                    int(value) for value in (keep.get(rank_key), other.get(rank_key))
+                    if value is not None
+                ]
+                if ranks:
+                    keep[rank_key] = min(ranks)
+            for score_key in ("semantic_similarity", "lexical_similarity"):
+                values = [
+                    float(value) for value in (keep.get(score_key), other.get(score_key))
+                    if value is not None
+                ]
+                if values:
+                    keep[score_key] = max(values)
+            merged[key] = keep
 
     results = sorted(merged.values(), key=lambda item: item["similarity"], reverse=True)
     logger.info(
-        "Hybrid retrieval: owner=%s dense_candidates=%d keyword_candidates=%d returned=%d",
-        owner_id, len(dense_hits), len(keyword_hits), len(results),
+        "Hybrid retrieval: owner=%s queries=%d dense_candidates=%d merged=%d",
+        owner_id, len(query_texts), len(merged), len(results),
     )
     return results
 

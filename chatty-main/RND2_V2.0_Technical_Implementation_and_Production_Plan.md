@@ -21,23 +21,23 @@ No source module, API, database, Chroma collection, index, document, configurati
 ## 1.1 Fixed Technical Constraints
 
 * **Language & Runtime:** Python 3.11 + Node/Vite (pre-built React 19 SPA served statically by FastAPI).
-* **API & UI:** FastAPI (`app/main.py`) + **React 19 / Vite SPA** (`app/frontend/dist/`, primary); legacy Streamlit UI (`app/ui/`, optional fallback).
-* **Dual Local Inference Runtimes:**
-  * **Developer Mode:** Local Ollama on loopback (`http://127.0.0.1:11434`).
-  * **Standalone Production Mode:** Bundled `bin/llama-server.exe` running on loopback (`http://127.0.0.1:11435` or `11434`), auto-managed by `packaging/windows/launcher.py` with port conflict detection.
-  * Serialized via `_MODEL_SLOT` (`BoundedSemaphore` in `app/retrieval/ollama.py`).
-* **Generative LLM:** Qwen 2.5 3B (`qwen2.5:3b` in Ollama; `qwen2.5-3b-instruct-q3_k_s.gguf` in standalone mode).
-* **Embedding Model:** Zero-PyTorch ONNX INT8 `bge-small-en-v1.5-int8` (`EMBEDDING_BACKEND=onnx`, 32.4 MB) in standalone production mode, or `nomic-embed-text` in Ollama dev mode.
+* **API & UI:** FastAPI (`app/main.py`) + **React 19 / Vite SPA** (`app/frontend/dist/`, the only UI; no legacy Streamlit UI).
+* **Dual Inference Targets (Ollama):**
+  * **Local Mode:** Local Ollama on loopback (`http://127.0.0.1:11434`).
+  * **Remote Mode:** LAN GPU Ollama on a private host (`OLLAMA_HOST=http://<LAN_IP>:11434`).
+  * Selected via `OLLAMA_TARGET` (`local` | `remote`) and `GET/POST /admin/ollama-target`; serialized via `_MODEL_SLOT` (`BoundedSemaphore` in `app/retrieval/ollama.py`).
+* **Generative LLM:** Qwen 2.5 3B (`qwen2.5:3b`) served by Ollama.
+* **Embedding Model:** Zero-PyTorch ONNX INT8 `bge-small-en-v1.5-int8` (`EMBEDDING_BACKEND=onnx`, matches the existing 384-d Chroma index); optionally `nomic-embed-text` when `EMBEDDING_BACKEND=ollama`.
 * **Vector Store:** ChromaDB (`PersistentClient`, `anonymized_telemetry=False`).
 * **Keyword Index:** SQLite FTS5 (BM25 + WAL mode).
 * **Fusion:** Reciprocal Rank Fusion (RRF, `k=60`).
-* **Mandatory Reranker:** Zero-PyTorch ONNX INT8 `bge-reranker-base-int8` (`RERANKER_BACKEND=onnx`, 266.4 MB) in standalone production mode, or `BAAI/bge-reranker-v2-m3` in dev mode. Verified by `GET /health`.
-* **Latency Mandate & CPU Budget:** Total query latency strictly `< 30s` on standard 4-core CPU hardware (Intel Core i3, 8 GB RAM). Achieved via bounded context (`MAX_CONTEXT_CHARS=5000`, `ANSWER_MAX_TOKENS=256`), fast rule-based query planning (`LLM_QUERY_UNDERSTANDING_ENABLED=false`), and tuned CPU threading (`-c 4096 -t 4 -tb 4 -b 512 -ub 256 --prio 2`).
+* **Mandatory Reranker:** Zero-PyTorch ONNX INT8 `bge-reranker-base-int8` (`RERANKER_BACKEND=onnx`, model `BAAI/bge-reranker-base`, `RERANKER_MODEL_PATH=./models/reranker/bge-reranker-base-int8`). Verified by `GET /health`.
+* **Latency Mandate & CPU Budget:** Total query latency strictly `< 30s` on standard 4-core CPU hardware (Intel Core i3, 8 GB RAM). Achieved via bounded context (`MAX_CONTEXT_CHARS=9200`, `MODEL_CONTEXT_TOKENS=5120`, `ANSWER_MAX_TOKENS=480`), fast rule-based query planning (`LLM_QUERY_UNDERSTANDING_ENABLED=false`), and tuned CPU threading (`LLM_THREADS=3`, `ONNX_THREADS=3`).
 * **Deterministic Guardrails:** Deterministic citation alignment (`_cite_generated_answer` in 0.001s), numeric claim validation with citation stripping `(Page N)` and verbatim passage extractive recovery, clean immediate abstention (`_has_unmatched_question_anchor` + `_DENIAL_CUE`), and OCR typo normalization (`milion` -> `million`).
-* **Self-Contained Deliverable Budget:** Strict `< 1.9 GB` installer ceiling (actual audited runtime assets: 1.724 GB, ~180 MB under budget).
+* **Self-Contained Deliverable Budget:** Offline runtime assets are the vendored ONNX models only — `bge-reranker-base-int8` + `bge-small-en-v1.5-int8` (~316 MB combined). LLM generation is served by Ollama (`qwen2.5:3b`), not vendored in the release.
 * **Offline & Security:** Zero cloud LLM/embedding APIs, zero external telemetry, `defusedxml` pinned in `requirements.txt`, loopback-only URL validation.
 
-BGE is a ranking model, not a second generative LLM. It is mandatory for fresh production retrieval. A missing BGE model or `sentence-transformers` dependency must surface as degraded in `GET /health` and return HTTP `503` on `POST /chat`—never silently degrade to heuristic-only ranking.
+BGE is a ranking model, not a second generative LLM. It is mandatory for fresh production retrieval. A missing BGE model or missing ONNX runtime (`onnxruntime` + `tokenizers`) must surface as degraded in `GET /health` and return HTTP `503` on `POST /chat`—never silently degrade to heuristic-only ranking.
 
 ---
 
@@ -53,9 +53,9 @@ BGE is a ranking model, not a second generative LLM. It is mandatory for fresh p
 | **5** | Cache implementation | In-memory LRU + SQLite persistent cache with corpus/config invalidation | **Unit-tested** |
 | **6** | Model-driven query & reasoning workflow | `qwen2.5:3b` JSON query understanding (`query_understanding.py`), graceful fallback, `WorkflowExecutionTrace` | **Unit-tested** |
 | **7** | Evidence verification & §6.11 comparison | Decimal/filename/initial-safe citations, numeric operand checks, refusal normalization, normalized comparison tables | **Unit-tested** |
-| **8** | Evaluation platform | 100-case dataset, deduplicated `nDCG@5`, `disable_cache=True` cold-latency harness (`run_rag_eval.py`) | **Pending Local Benchmark** |
+| **8** | Evaluation platform | No `evaluation/` directory exists in the current tree; live tooling is `tests/eval_live_corpus.py` + `scripts/evaluate_retrieval.py` (labelled JSONL) + `pytest` | **Pending Local Benchmark** |
 | **9** | Performance and security | Live latency/RAM profiling on target CPU/GPU, adversarial/offline egress tests | **Pending Local Verification** |
-| **10** | Packaging and release | Clean 1.21 MB archive (no `data/*`, `.env`, `__pycache__`), backup/restore, pilot approval | **In Progress** |
+| **10** | Packaging and release | Clean archive `RND2_optimized.zip` (no `data/*`, `.env`, `__pycache__`); no `packaging/windows/` installer present in the current tree; backup/restore, pilot approval | **In Progress** |
 
 A phase cannot be marked **Benchmark-validated** or **Production-validated** based solely on code inspection or unit mocks. Its live exit evidence on target hardware must be recorded.
 
@@ -67,11 +67,11 @@ A phase cannot be marked **Benchmark-validated** or **Production-validated** bas
 
 Maintain strict separation between the clean source release package and local runtime data:
 
-* Source code (`app/`, `tests/`, `scripts/`, `evaluation/scripts/`, `evaluation/datasets/`) and `.env.example`.
+* Source code (`app/`, `tests/`, `scripts/`) and `.env.example`.
 * Dependency lock/manifest (`requirements.txt`, `app/frontend/package-lock.json`) and Python 3.11 runtime.
 * FastAPI entry point (`app/main.py`) and pre-built React SPA (`app/frontend/dist/`).
 * Persistent data directories kept strictly outside source control (`data/uploads/`, `data/extracted/`, `data/chroma_db/`, `data/metadata/documents.sqlite3`, `data/logs/`, `data/jobs/`).
-* Local Ollama models (`qwen2.5:3b`, `nomic-embed-text`) and vendored `BAAI/bge-reranker-v2-m3` directory (`RERANKER_MODEL_PATH`).
+* Local Ollama models (`qwen2.5:3b`, optional `nomic-embed-text`) and vendored `BAAI/bge-reranker-base` directory (`RERANKER_MODEL_PATH=./models/reranker/bge-reranker-base-int8`).
 * Local Tesseract OCR binary (`TESSERACT_CMD`).
 
 Never commit or bundle `.env`, passwords, secrets, user uploads, ChromaDB files, SQLite databases, or `__pycache__` bytecode into client build archives.
@@ -83,7 +83,7 @@ Before applying upgrades on an existing local install:
 1. Snapshot source revision and record SHA-256 hashes of release archives.
 2. Back up `data/metadata/documents.sqlite3` using SQLite's online backup API (`sqlite3 .backup`) while writes are quiesced—never copy a live WAL database mid-write.
 3. Back up `data/chroma_db/` and `data/uploads/` after stopping FastAPI (`shutdown_queue()`).
-4. Record Ollama model digests (`ollama list`), `bge-reranker-v2-m3` path/checksum, and verify backup restore readability.
+4. Record Ollama model digests (`ollama list`), `bge-reranker-base-int8` path/checksum, and verify backup restore readability.
 
 ## 3.3 Environment Inventory
 
@@ -101,7 +101,7 @@ Record on the target deployment machine before running release benchmarks:
 | Module | Responsibility | Key Audit Status |
 |---|---|---|
 | `app/main.py` | FastAPI routes, loopback CORS, `/health`, `/documents/upload`, `/jobs/*`, `/chat`, `/chat/sessions` | Hardened: `/health` checks BGE; `/chat` returns HTTP `503` on Ollama/reranker errors; CORS tightened |
-| `app/core/config.py` | Pydantic settings, `validate_loopback_url()`, path resolution | Aligned: `embedding_batch_size=32`, `llm_query_understanding_enabled=True`, `query_understanding_max_tokens=120` |
+| `app/core/config.py` | Pydantic settings, `validate_loopback_url()`, path resolution | Aligned: `embedding_batch_size=32`, `llm_query_understanding_enabled=False`, `query_understanding_max_tokens=120`, `verification_mode=selective`, `max_context_chars=9200`, `model_context_tokens=5120`, `answer_max_tokens=480` |
 | `app/core/security.py` | Filename sanitization, reserved Windows names, executable & format magic-byte validation | Verified |
 | `app/core/document_scope.py` | Immutable scope fingerprint generation | Verified |
 | `app/ingestion/extractor.py` | 26-format extraction, PyMuPDF, Office ZIP-bomb guardrails, `defusedxml`, Tesseract OCR | Hardened: `defusedxml` pinned in `requirements.txt` |
@@ -109,25 +109,28 @@ Record on the target deployment machine before running release benchmarks:
 | `app/question/query_understanding.py` | Model-driven JSON query understanding (`qwen2.5:3b`) + clean raw-query fallback | Implemented & unit-tested; zero hardcoded domain synonym lists |
 | `app/question/query_planner.py` | Deterministic multi-part question decomposition | Verified |
 | `app/retrieval/store.py` | ChromaDB + SQLite FTS5 hybrid search + optional `document_id` filtering + `get_block_context` | Enhanced with `document_id` scoping for §6.11 per-document quotas |
+| `app/retrieval/query_rewrite.py` | Retrieval-only query variants (document-scaffolding removal, multi-period comparison splits) applied only to the unscoped `store.search()` path | Added: max 2 variants, variant weight `0.94` vs original `1.0` |
 | `app/retrieval/pipeline.py` & `fusion.py` | Independent dense + lexical + hybrid Reciprocal Rank Fusion (`k=60`) | Verified |
-| `app/retrieval/reranker.py` | Mandatory offline `BAAI/bge-reranker-v2-m3` cross-encoder blended with deterministic cues | Verified; serialized via `_MODEL_SLOT` |
+| `app/retrieval/reranker.py` | Mandatory offline ONNX `bge-reranker-base-int8` cross-encoder blended with deterministic cues | Verified; serialized via `_MODEL_SLOT` |
 | `app/retrieval/evidence_selector.py` | MMR selection balancing relevance, term coverage, redundancy, and `per_document_min` quotas | Enhanced with round-robin per-document quota reservation |
 | `app/retrieval/ollama.py` | Loopback Ollama client, `_MODEL_SLOT` semaphore, `generate(..., format=None)`, `embed()` | Enhanced with `format="json"` support |
 | `app/reasoning/comparison.py` | §6.11 field extraction, currency/period normalization, conflict/mismatch/missing-field detection, Markdown table builder | Hardened: `$`/`USD`, `₹`/`INR` normalization, cross-period field alignment, multiplier regex fix |
-| `app/rag/chat.py` | End-to-end RAG orchestrator (2,400+ LOC; decomposition into sub-modules scheduled in §7) | Hardened: wired `understand_query_with_model`, per-doc quotas, refusal normalization, `comparison_table` |
+| `app/rag/chat.py` | End-to-end RAG orchestrator (decomposition into sub-modules scheduled in §7) | Hardened: wired `understand_query_with_model`, per-doc quotas, refusal normalization, `comparison_table`; selective LLM verification via `_should_run_llm_verification` |
 | `app/rag/citations.py` | Decimal/filename/initial-safe sentence splitting and `[n]` reference validation | Hardened: fixed filename masking order, `Rs.`/`No.`/`Fig.` abbreviations, UTF-8 mojibake |
 | `app/rag/answer_validator.py` | Deterministic numeric claim validation against cited evidence + question operands | Hardened: 40-operand deduped cap, `a+a`, `a*b`, `a/b`, 2-decimal `%`, question operands |
+| `app/rag/numeric_utils.py` | Shared numeric scale parsing, word-number handling, and non-claim label stripping used by `citations.py` and `answer_validator.py` | Added & unit-tested |
 | `app/rag/verification.py` | Structured claim extraction (`extract_structured_claims`) + optional LLM verifier | Verified |
 | `app/cache/manager/__init__.py` | In-memory LRU + SQLite persistent exact cache | Verified |
 | `app/storage/database.py` | Parameterized SQLite WAL schema (documents, jobs, FTS5 chunks, sessions, cache, recovery events) | Verified |
 | `app/services/job_queue.py` | Durable `ThreadPoolExecutor` background ingestion queue | Note: currently caps workers at `min(ingestion_workers, 2)` and uses `shutdown(wait=False)` — tracked for P1 polish |
 | `app/frontend/` | React 19 / Vite SPA (`App.jsx`, `ChatMessage.jsx`, `api.js`) | Verified XSS-safe (`react-markdown` + `remarkGfm`, no `rehype-raw`), loopback-only `api.js` |
+| `scripts/switch_ollama.py` | CLI to switch the inference target between local PC and remote LAN GPU Ollama (`status`/`local`/`remote`) | Added; mirrors `GET/POST /admin/ollama-target` |
 
 ## 4.2 Runtime Call Graph (Verified)
 
 1. **Upload:** `POST /documents/upload` → `security.sanitize_filename` + `validate_file_content` → atomic stage in `data/jobs/` → `db.create_job` → `job_queue.submit`.
-2. **Ingestion:** `job_queue._run` → `extractor.ingest` → `classify.detect_document_type` (content-only) → `chunker` → `ollama.embed` (`nomic-embed-text`) → `store.add` (ChromaDB + SQLite FTS5).
-3. **Query:** `POST /chat` → `chat.answer` → scope resolution (`indexed`) → `query_understanding.understand_query_with_model` (`qwen2.5:3b`, `format="json"`) → `store.search` (dense + FTS5 + per-doc `document_id` quotas on comparison) → `pipeline.rank_candidates` (RRF + mandatory BGE) → `evidence_selector.select_evidence` (`per_document_min` on comparison) → `store.get_block_context` → `ollama.generate` (`qwen2.5:3b`) → `citations` + `answer_validator` + refusal normalization + `comparison.build_comparison_table` → `db.save_chat_session`.
+2. **Ingestion:** `job_queue._run` → `extractor.ingest` → `classify.detect_document_type` (content-only) → `chunker` → `ollama.embed` (dispatches to ONNX `bge-small-en-v1.5-int8` by default, or `nomic-embed-text` when `EMBEDDING_BACKEND=ollama`) → `store.add` (ChromaDB + SQLite FTS5).
+3. **Query:** `POST /chat` → `chat.answer` → scope resolution (`indexed`) → query understanding (fast rule-based by default; `query_understanding.understand_query_with_model` with `qwen2.5:3b` `format="json"` when `LLM_QUERY_UNDERSTANDING_ENABLED=true`) → `store.search` (dense + FTS5; on the unscoped path, up to 2 retrieval-only `query_rewrite.retrieval_query_variants` at weight `0.94`; per-doc `document_id` quotas on comparison) → `pipeline.rank_candidates` (RRF routes weighted `1.0/1.0/1.0` + mandatory BGE) → `evidence_selector.select_evidence` (`per_document_min` on comparison) → `store.get_block_context` → `ollama.generate` (`qwen2.5:3b`, `answer_max_tokens=480`) → `citations` + `answer_validator` (shared `numeric_utils`) + refusal normalization + `comparison.build_comparison_table` → selective LLM verification (`_should_run_llm_verification`, `VERIFICATION_MODE=selective`) → `db.save_chat_session`.
 
 ---
 
@@ -147,6 +150,7 @@ Mapped directly onto the existing repository (no duplicate parallel frameworks):
 | `KeywordIndexService` | `app/retrieval/store.py` (`search_keyword`), `app/storage/database.py` (FTS5) |
 | `ScopeResolver` | `app/core/document_scope.py`, `app/rag/chat.py` |
 | `QueryUnderstandingService` | `app/question/query_understanding.py`, `app/question/query_planner.py` |
+| `QueryRewriteService` | `app/retrieval/query_rewrite.py` (applied only in the unscoped `store.search()` path) |
 | `RRFService` | `app/retrieval/fusion.py`, `app/retrieval/pipeline.py` |
 | `RerankerService` | `app/retrieval/reranker.py` |
 | `EvidenceManager` | `app/retrieval/evidence_selector.py` |
@@ -154,24 +158,25 @@ Mapped directly onto the existing repository (no duplicate parallel frameworks):
 | `WorkflowTraceService` | `app/rag/workflow.py`, `app/rag/chat.py` |
 | `AnswerService` | `app/rag/chat.py`, `app/retrieval/ollama.py` (`generate`) |
 | `VerificationService` | `app/rag/citations.py`, `app/rag/answer_validator.py`, `app/rag/verification.py` |
+| `NumericUtils` | `app/rag/numeric_utils.py` (shared by `app/rag/citations.py`, `app/rag/answer_validator.py`) |
 | `ComparisonService` | `app/reasoning/comparison.py` |
-| `EvaluationService` | `evaluation/scripts/run_rag_eval.py`, `app/evaluation/` |
+| `EvaluationService` | `scripts/evaluate_retrieval.py`, `scripts/generate_benchmark_excel.py`, `tests/eval_live_corpus.py`, `pytest` |
 | `SecurityGateway` | `app/core/security.py`, `app/core/config.py`, `app/main.py` |
 
 ---
 
 # 6. Phase 2 — Baseline and Test Foundation
 
-* **Prior baseline captured (`evaluation/baselines/baseline_results.json`, Nov 20, 2026):** 100 cases (90 factual, 10 abstention) on 8 documents (2,325 chunks) measured 41.0% overall accuracy, 0.0% numerical accuracy, 10.0% abstention detection, 125.4s cold latency, and a buggy `nDCG@5 = 1.8047`.
+* **Prior baseline (Nov 20, 2026):** 100 cases (90 factual, 10 abstention) on 8 documents (2,325 chunks) measured 41.0% overall accuracy, 0.0% numerical accuracy, 10.0% abstention detection, 125.4s cold latency, and a buggy `nDCG@5 = 1.8047`.
 * **Root causes resolved in this patched build:**
   1. Decimal/filename/initial sentence splitting (`citations.py`).
   2. Derived arithmetic & question-operand numeric withholding (`answer_validator.py`).
   3. Contraction & refusal-plus-commentary abstention misclassification (`chat.py`).
-  4. Duplicate-document `nDCG@5` inflation & 48% cache contamination in benchmarks (`run_rag_eval.py`).
+  4. Duplicate-document `nDCG@5` inflation & 48% cache contamination in the pre-patch evaluation harness.
   5. Hardcoded domain bridges replaced with model-driven `qwen2.5:3b` JSON query understanding (`query_understanding.py`).
   6. Filename-based PDF classification removed (`classify.py`).
   7. Per-document retrieval quotas & normalized comparison tables implemented (§6.11).
-* **Mandatory next step:** Re-run `pytest` and `python evaluation/scripts/run_rag_eval.py` on the real local Ollama + BGE machine to record the new post-patch baseline.
+* **Mandatory next step:** Re-run `pytest` and `python tests/eval_live_corpus.py` on the real local Ollama + BGE machine to record the new post-patch baseline.
 
 ---
 
@@ -208,11 +213,11 @@ Implemented controls on `POST /documents/upload`:
 ## 8.1 Structure-Aware Chunking (`app/retrieval/chunker.py`)
 
 * `CHUNK_SIZE=1200`, `CHUNK_OVERLAP=180` characters, preserving heading/table context, `parent_evidence_id`, `block_index`, `chunk_ordinal`, and `source_location`.
-* Adjacent sibling chunks are reassembled at query time via `store.get_block_context()` within bounded CPU context limits (`MAX_CONTEXT_CHARS=5000` and `MODEL_CONTEXT_TOKENS=4096`, tuned for consumer CPU throughput `< 30s`).
+* Adjacent sibling chunks are reassembled at query time via `store.get_block_context()` within bounded CPU context limits (`MAX_CONTEXT_CHARS=9200` and `MODEL_CONTEXT_TOKENS=5120`, tuned for consumer CPU throughput `< 30s`).
 
-## 8.2 Local Embedding & Validation (`app/retrieval/ollama.py`)
+## 8.2 Local Embedding & Validation (`app/retrieval/ollama.py`, `app/retrieval/onnx_embedder.py`)
 
-* Uses only `nomic-embed-text` in batches of `EMBEDDING_BATCH_SIZE=32` via `/api/embed` (with legacy `/api/embeddings` fallback).
+* `ollama.embed()` dispatches to the configured backend: ONNX `bge-small-en-v1.5-int8` (`EMBEDDING_BACKEND=onnx`, default, 384-d) or `nomic-embed-text` via `/api/embed` in batches of `EMBEDDING_BATCH_SIZE=32` (with legacy `/api/embeddings` fallback) when `EMBEDDING_BACKEND=ollama`.
 * `_validate_embedding_vectors()` rejects mismatched counts, empty vectors, inconsistent dimensions, and NaN/Inf values before writing to ChromaDB.
 * Query embeddings are cached in `app/cache/manager/__init__.py` (`embed_query`), while chunk ingestion calls `embed()` directly so bulk indexing never evicts query cache entries.
 
@@ -228,13 +233,14 @@ Implemented controls on `POST /documents/upload`:
 
 * **Dense route (`search_dense`):** Cosine similarity query on ChromaDB (`where={"owner_id": owner_id}`, or `{"$and": [{"owner_id": owner_id}, {"document_id": document_id}]}` when scoped to one document).
 * **Lexical route (`search_keyword`):** SQLite FTS5 BM25 combining full OR, rarest-term IDF OR, and adjacent-word phrase queries, filtered by `document_id` when specified.
+* **Retrieval-only rewrites (`query_rewrite.py`):** On the unscoped path (no `document_id`/`document_ids`/section/type/page filter), `store.search()` additionally searches up to 2 `retrieval_query_variants` (document-scaffolding removed, multi-period comparisons split) and merges by best similarity. The original query is left unscaled (`1.0`) while each variant is scored at `0.94`, so the original dominates; rewriting is wrapped so it can never break retrieval.
 * **Per-document comparison quotas (`chat.py`):** When `task_type == "comparison"` across 2–6 in-scope documents, any document receiving `< 2` candidates in the unified search triggers an explicit `search(normalized, owner_id=owner_id, document_id=did)` pass.
 
 ## 9.3 RRF Fusion & Mandatory BGE (`pipeline.py`, `reranker.py`)
 
-* `reciprocal_rank_fusion([dense, keyword, hybrid], k=60)` merges independent routes.
-* `reranker.py` loads `BAAI/bge-reranker-v2-m3` once with `local_files_only=True`, executes under `_MODEL_SLOT`, and blends `0.7 * sigmoid(bge_logit) + 0.3 * normalized_deterministic_score` while demoting publisher/editorial apparatus unless the query asks about it.
-* Missing `sentence-transformers` or missing `RERANKER_MODEL_PATH` raises `RuntimeError` → mapped to HTTP `503` in `POST /chat` and reported as `reranker.available: false` in `GET /health`.
+* `reciprocal_rank_fusion([dense, keyword, hybrid], k=60)` merges independent routes using configurable weights (`RRF_DENSE_WEIGHT`, `RRF_LEXICAL_WEIGHT`, `RRF_HYBRID_WEIGHT`), defaulting to equal `1.0/1.0/1.0`.
+* `reranker.py` loads `bge-reranker-base-int8` once with `local_files_only=True`, executes under the inference slot, and blends `0.7 * bge_score + 0.3 * normalized_deterministic_score` while demoting publisher/editorial apparatus unless the query asks about it.
+* Missing ONNX reranker runtime (`onnxruntime` + `tokenizers`) or a missing `RERANKER_MODEL_PATH` (under `RERANKER_BACKEND=onnx`, the default) raises `RuntimeError` → mapped to HTTP `503` in `POST /chat` and reported as `reranker.available: false` in `GET /health`.
 
 ## 9.4 Evidence Selection (`app/retrieval/evidence_selector.py`)
 
@@ -251,7 +257,7 @@ Implemented controls on `POST /documents/upload`:
   3. **Validated-answer cache** (stores final verified answer payload).
   4. **Chat session persistence** (`db.save_chat_session` keyed by `session_id` and `scope_fingerprint`).
 * **Dependency-aware keys:** SHA-256 hash of `(kind, owner_id, corpus_version, config_version, normalized_query, question_type)` where `corpus_version` hashes `(document_id, updated_at, chunk_count, indexing_status)` for every indexed file. Any document upload, edit, deletion, or config change automatically invalidates stale entries.
-* **Semantic cache policy:** `SEMANTIC_ANSWER_CACHE_ENABLED=false` by default (preventing collisions like `FY 2023-24` vs `FY 2024-25`). Benchmarks run with `disable_cache=True`.
+* **Semantic cache policy:** `SEMANTIC_ANSWER_CACHE_ENABLED=false` by default (preventing collisions like `FY 2023-24` vs `FY 2024-25`).
 
 ---
 
@@ -292,16 +298,18 @@ RND2 supports two query understanding execution profiles:
 * **Citation validation & Deterministic Alignment (`app/rag/citations.py`, `app/rag/chat.py`):**
   * Stashes filenames (`.pdf`, `.docx`, `.xlsx`, etc. including versioned names like `report_v2.1.pdf`) before URLs, decimals, initials (`John K.`), and abbreviations (`Rs.`, `No.`, `Fig.`, `Dr.`, `U.S.`), ensuring citations are never injected mid-number or mid-name. Validates every `[n]` is in `1..N` with zero phantom labels.
   * **Deterministic Citation Repair (`_cite_generated_answer`):** When citations are omitted in a substantive draft, sentence text is aligned against retrieved evidence passages deterministically in `0.001s`. This eliminates expensive 30–40s secondary LLM generation calls.
-* **Numeric validation & Extractive Recovery (`app/rag/answer_validator.py`):**
+* **Numeric validation & Extractive Recovery (`app/rag/answer_validator.py`, `app/rag/numeric_utils.py`):**
   * Strips parenthetical citations (e.g., `(Page 2)`) before auditing numeric facts to prevent false-positive claim rejections where page labels were mistaken for financial figures.
   * Canonicalizes numbers with `Decimal`, collects deduplicated operands from cited evidence plus question-provided premises, and validates sums, differences, products, ratios, and percentages.
+  * **Shared numeric helpers (`app/rag/numeric_utils.py`):** `UNIT_MULTIPLIERS`, `extract_passage_numeric_sets()`, and `strip_non_claim_numeric_labels()` centralize scale parsing and non-claim label stripping, and are reused by both `citations.py` and `answer_validator.py`.
   * **Extractive Fallback:** If a generated draft contains unverified figures or unit ambiguities, the pipeline recovers by returning the exact verbatim evidence passage (`_extractive_answer_for_question`) rather than abruptly withholding the answer.
 * **Clean Immediate Abstention (`app/rag/chat.py`):**
   * Detects missing subjects via unmatched question anchors (`_has_unmatched_question_anchor`).
   * Expands denial cues (`_DENIAL_CUE`, including `provide`, `state`, `specify`, `give`, `disclose`, `found`, etc.) to intercept negative-evidence prose.
   * Immediately outputs the standard string: `"No relevant information was found in the uploaded documents."` (`status="insufficient_evidence"`, `abstained=True`), preventing internal refusal commentary from leaking into user-facing answers.
 * **OCR Typo Normalization:** Automatically repairs common OCR scan discrepancies (e.g. `$221.4 milion` -> `$221.4 million`).
-* **Claim extraction (`app/rag/verification.py`):** Produces structured `claims[]` with `claim_id`, `citation_refs`, `source_locators`, `source_filenames`, and `status`.
+* **Claim extraction (`app/rag/verification.py`):** Produces structured `claims[]` with `claim_id`, `citation_refs`, `source_locators`, `source_filenames`, and `status`. Deterministic claim grounding (`enforce_claim_grounding`) always runs.
+* **Selective Verification (`app/rag/verification.py`, `app/rag/chat.py`):** `VERIFICATION_MODE` ∈ {`off`, `selective`, `always`} (default `selective`). The LLM verification pass (`_should_run_llm_verification`, `_verify_answer`) only runs on conflicting claims, comparison/calculation/scenario intents, numerical comparisons, uncertain sufficiency, low coverage, or weak claims, reusing the same `qwen2.5:3b` model (no separate verifier model). Legacy `VERIFY_ANSWERS` maps `true`→`always`, `false`→`off`.
 
 ---
 
@@ -325,21 +333,23 @@ Implemented across `store.py`, `evidence_selector.py`, `comparison.py`, and `cha
 
 # 15. Evaluation Platform Implementation
 
-## 15.1 10-Case Latency & Verification Benchmark (`scripts/benchmark_10.py`)
+## 15.1 Retrieval Evaluation (`scripts/evaluate_retrieval.py`)
 
-A high-velocity benchmark targeting 10 verified test cases to certify:
-* **Response Time:** Total latency strictly `< 30s` on CPU.
-* **Retrieval Quality:** Hits present, correct source document matching, cosine similarity score.
-* **Accuracy Quality:** Answer contains all ground-truth required elements, exact numeric units, Exensio/eProbe platforms, and GAAP comparisons.
-* **Clean Abstention:** Unanswerable queries cleanly emit `"No relevant information was found in the uploaded documents."`.
-* **Citations:** 100% compliant inline citations `[1]..[N]`.
-* Output: structured execution log saved to `evaluation/benchmark_10_results.json`.
+Evaluates the live hybrid retrieval stack against a user-labelled JSONL set (`{"question", "relevant_chunk_ids"}`), computing `recall@k`, `precision@k`, and `MRR` through `store.search` + `rank_candidates`.
 
-## 15.2 100-Case End-to-End Evaluation Harness (`evaluation/scripts/run_rag_eval.py`)
+## 15.2 Live End-to-End Evaluation (`tests/eval_live_corpus.py`)
 
-* **Dataset:** 100-case dataset (`evaluation/datasets/generated_questions.json` + `verified_ground_truth.json`) spanning 7 categories (`direct_factual`, `paraphrased`, `multi_document`, `scenario_based`, `comparison`, `missing_information`, `numerical`).
-* **Fixed metrics:** `compute_ndcg_at_k()` deduplicates `retrieved_docs` while preserving rank order so `nDCG@5` is strictly bounded in `[0.0, 1.0]`.
-* **Cold-latency honesty:** `run_evaluation(..., disable_cache=True)` disables in-memory and persistent cache during benchmark runs so warm hits cannot mask cold generation latency.
+Reusable live evaluation of the complete workflow against the **real uploaded corpus** (no synthetic documents). It records, per question: document name/type, retrieved chunks + pages, actual answer, citation correctness, status, and response time, certifying:
+
+* **Response Time:** total pipeline latency strictly `< 30s` on CPU.
+* **Retrieval Quality:** hits present with correct source-document and page matching.
+* **Accuracy Quality:** answer contains the expected ground-truth terms and source citations.
+* **Clean Abstention:** unanswerable queries cleanly emit `"No relevant information was found in the uploaded documents."` (`abstained=True`).
+* **Citations:** in-range inline citations `[1]..[N]`, with citation-accuracy gates.
+* Output: structured JSON report saved under a configurable `evaluation/live_results/` directory.
+
+`scripts/generate_benchmark_excel.py` renders benchmark JSON results into a structured Excel report. `pytest` runs the deterministic unit/integration suites, including `tests/test_retrieval_fusion_and_window.py` (RRF fusion + retrieval windowing) and `tests/test_context_budget_enforcement.py` (context-budget enforcement).
+
 * **Next evaluation upgrades (Planned):** Add page-level retrieval scoring (`expected_page_number` vs `source_location`), separate human-adjudicated held-out sets from synthetic cases, and optionally integrate offline DeepEval/RAGAS if required.
 
 ---
@@ -368,15 +378,15 @@ Verify on target machine with network disconnected: path traversal filenames, ex
 ## 17.1 FastAPI Endpoints (`app/main.py`)
 
 * `GET /` & `/assets/*` — serves built React 19 / Vite SPA.
-* `GET /health` — reports `ollama`, `models_ready`, `ocr`, **`reranker`** (`sentence_transformers_installed`, `model_path_exists`), `chromadb`, `metadata`, `documents`, `cache`, and upload limits.
+* `GET /health` — reports `ollama`, `models_ready`, `ocr`, **`reranker`** (`available`, `active_backend`, `onnx_installed`, `model_path_exists`), `chromadb`, `metadata`, `documents`, `cache`, and upload limits.
 * `POST /documents/upload`, `GET /documents`, `DELETE /documents/{document_id}`.
-* `GET /jobs`, `GET /jobs/{job_id}`, `POST /jobs/{job_id}/retry`, `POST /jobs/{job_id}/cancel`, `DELETE /jobs/{job_id}`.
-* `POST /chat` (returns HTTP `503` on Ollama/reranker errors), `GET/DELETE /chat/sessions`.
-* `POST /admin/reconcile`, `GET /admin/recovery-events`.
+* `GET /jobs`, `GET /jobs/{job_id}`, `POST /jobs/{job_id}/retry`, `POST /jobs/{job_id}/cancel`, `POST|DELETE /jobs/{job_id}/delete`, `DELETE /jobs/{job_id}`.
+* `POST /chat` (returns HTTP `503` on Ollama/reranker errors), `GET /chat/sessions`, `GET/DELETE /chat/sessions/{session_id}`.
+* `POST /admin/reconcile`, `GET /admin/recovery-events`, `GET/POST /admin/ollama-target`.
 
 ## 17.2 React SPA Frontend (`app/frontend/src/`)
 
-Supports document upload, processing queue, document library, explicit scope selection (`collection`, `selected`, `compare`), chat sessions, expandable evidence cards, claim verification diagnostics, response modes (`Normal`, `Detailed`, `Forensic Investigation`), and 600s `/chat` request timeout with abort cancellation. Legacy Streamlit UI (`app/ui/`) remains optional until formally retired.
+Supports document upload, processing queue, document library, source-scope selection (`auto` default, evaluating `collection`, `selected`, `compare`, `general`), chat sessions, expandable evidence cards, claim verification diagnostics, response modes (`Normal`, `Detailed`, `Forensic Investigation`), and 600s `/chat` request timeout with abort cancellation.
 
 ---
 
@@ -385,11 +395,11 @@ Supports document upload, processing queue, document library, explicit scope sel
 * **Sub-30s Response Time Guarantee:**
   * Tested on consumer hardware (Intel Core i3, 4 cores, 8 GB RAM, zero discrete GPU).
   * Fast rule-based query planning (`LLM_QUERY_UNDERSTANDING_ENABLED=false`) executes in `< 0.05s`, bypassing the 28s LLM roundtrip.
-  * Bounded context limits: `MAX_CONTEXT_CHARS=5000` (limiting prompt processing to 2–4s) and `ANSWER_MAX_TOKENS=256` (limiting output tokens to 120–180 tokens, completing in 8–12s at ~16 tok/s CPU generation speed).
+  * Bounded context limits: `MAX_CONTEXT_CHARS=9200` and `MODEL_CONTEXT_TOKENS=5120` (roughly 400 reserved safety tokens) bound prompt processing, and `ANSWER_MAX_TOKENS=480` bounds output length.
   * Total pipeline latency: ~2s retrieval + ~10s generation = **~12s typical response time** (well within `< 30s`).
 * **Concurrency control:** `_MODEL_SLOT = BoundedSemaphore(INFERENCE_CONCURRENCY)` (`1` by default) prevents low-RAM thrashing across embeddings, generation, and BGE reranking.
-* **Process Priority & CPU Threading:** Bundled `llama-server.exe` launches with `-c 4096 -t {cpu_count} -tb {cpu_count} -b 512 -ub 256 --prio 2 -np 1` to guarantee real-time scheduling priority and thread affinity without starving background processes.
-* **Residency:** `keep_alive="30m"` keeps `qwen2.5-3b-instruct-q3_k_s.gguf` resident in memory between turns.
+* **CPU Threading:** Generation passes `num_thread` (`LLM_THREADS=3`, capped to the available CPU count) to Ollama, while ONNX embedding and reranking set `intra_op_num_threads` (`ONNX_THREADS=3`), avoiding thread oversubscription on 4-core hosts.
+* **Residency:** `keep_alive="30m"` (`OLLAMA_KEEP_ALIVE`) keeps `qwen2.5:3b` resident in memory between turns.
 * **Planned latency optimization:** Add Ollama `"stream": True` + FastAPI `StreamingResponse` (SSE) so time-to-first-token drops from full completion time to a few seconds, and honor `INGESTION_WORKERS` with graceful `shutdown(wait=True)` in `job_queue.py`.
 
 ---
@@ -399,14 +409,15 @@ Supports document upload, processing queue, document library, explicit scope sel
 | Scenario | Verification Level | Expected Behavior |
 |---|---|---|
 | Decimal, `Rs.`, initials (`John K.`), versioned filenames (`report_v2.1.pdf`) | **Unit-tested** | Preserved intact; never split mid-token |
-| Derived arithmetic (`EVAL-091`, `EVAL-092`) vs. fabricated numbers | **Unit-tested** | Valid sums/products/ratios pass; fabricated figures fail closed |
-| Plain-English refusal & refusal + scope commentary (`EVAL-081`, `EVAL-082`) | **Unit-tested** | Normalized to `abstained=True, status="insufficient_evidence"` |
+| Derived arithmetic (sums, products, ratios) vs. fabricated numbers | **Unit-tested** | Valid sums/products/ratios pass; fabricated figures fail closed |
+| Plain-English refusal & refusal + scope commentary | **Unit-tested** | Normalized to `abstained=True, status="insufficient_evidence"` |
 | Content-only PDF classification (`invoice-2041.pdf` with prose) | **Unit-tested** | Classified as `prose`, never `invoice` |
 | Model-driven JSON query understanding + offline/bad-JSON fallback | **Unit-tested** | Parses JSON cleanly; falls back to raw query on error |
 | Per-document comparison quotas, currency aliases, mismatch blocking, missing fields | **Unit-tested** | Balanced chunks per doc; `$`/`USD` aligned; `€`/`%` blocked; Markdown table emitted |
-| Deduplicated `nDCG@5` & cold-cache eval | **Unit-tested** | Strictly in `[0, 1]`; `disable_cache=True` by default |
+| Retrieval fusion + windowing (`test_retrieval_fusion_and_window.py`) and deduplicated `ndcg_at_k` (`app/evaluation/retrieval_metrics.py`) | **Unit-tested** | RRF fusion ranks correctly; `nDCG@k` bounded in `[0, 1]` |
+| Context-budget enforcement (`test_context_budget_enforcement.py`) | **Unit-tested** | Retrieved context respects `MAX_CONTEXT_CHARS` bounds |
 | BGE missing on startup / query | **Implemented** | `/health` reports `degraded`; `/chat` returns HTTP `503` |
-| End-to-end 100-case live benchmark + offline egress test | **Pending Local Run** | Execute on target Ollama + BGE machine |
+| End-to-end live corpus evaluation + offline egress test | **Pending Local Run** | Execute on target Ollama + BGE machine |
 
 ---
 
@@ -416,7 +427,7 @@ Do not publish a single composite accuracy score without per-category and sample
 
 | Metric | Pilot Target | How Measured |
 |---|---|---|
-| **Retrieval Recall@5 / nDCG@5** | ≥ 85% / ≥ 80% | `run_rag_eval.py` (deduplicated) + page-level audit |
+| **Retrieval Recall@5 / nDCG@5** | ≥ 85% / ≥ 80% | `scripts/evaluate_retrieval.py` + `tests/eval_live_corpus.py` (deduplicated) + page-level audit |
 | **Answer Accuracy (overall)** | ≥ 80% | Per-category breakdown across all 7 categories |
 | **Numerical Exactness** | ≥ 90% | `numerical` category + `answer_validator.py` |
 | **Citation Precision & Coverage** | ≥ 95% | `citations.py` deterministic check |
@@ -429,23 +440,23 @@ Do not publish a single composite accuracy score without per-category and sample
 
 ## 21.1 Clean Release Packaging Rules
 
-Client builds (`RND2_Client_Build_Patched_Clean.zip`, ~1.21 MB) strictly exclude:
+Client builds (`RND2_optimized.zip`) strictly exclude:
 
 * `.env`, `__pycache__/`, `*.pyc`, `.pytest_cache/`, `node_modules/`
 * `data/uploads/*`, `data/extracted/*`, `data/chroma_db/*`, `data/metadata/*`, `data/logs/*`, `data/jobs/*`
-* Internal `evaluation/audit/` developer reports and machine-specific paths
+* Internal dev-only `evaluation/` run outputs (`evaluation/live_results/`) and machine-specific paths
 
-And include: patched `app/`, pre-built `app/frontend/dist/`, `.env.example`, empty `data/*/.gitkeep` folders, `requirements.txt` (with `defusedxml`), `tests/`, `evaluation/scripts/run_rag_eval.py`, `evaluation/datasets/`, and aligned PRD + Technical Plan docs.
+And include: `app/` sources, pre-built `app/frontend/dist/`, `.env.example`, empty `data/*/.gitkeep` folders, `requirements.txt` (with `defusedxml`), `scripts/`, `tests/`, and aligned PRD + Technical Plan docs.
 
 ## 21.2 Clean Offline Installation Checklist
 
-1. Unzip `RND2_Client_Build_Patched_Clean.zip` on target Windows/Linux host.
+1. Unzip `RND2_optimized.zip` on target Windows/Linux host.
 2. Install Python dependencies from local wheelhouse / `pip install -r requirements.txt`.
-3. Copy `.env.example` → `.env`; configure `RERANKER_MODEL_PATH` (vendored `bge-reranker-v2-m3`) and `TESSERACT_CMD`.
-4. Verify local Ollama has `qwen2.5:3b` and `nomic-embed-text` (`ollama list`).
+3. Copy `.env.example` → `.env`; configure `RERANKER_MODEL_PATH` (vendored `bge-reranker-base-int8`) and `TESSERACT_CMD`.
+4. Verify local Ollama has `qwen2.5:3b` (`ollama list`); embeddings and reranking run via the bundled ONNX models.
 5. Disconnect external network; start backend (`uvicorn app.main:app --host 127.0.0.1 --port 8000`).
 6. Verify `GET http://127.0.0.1:8000/health` returns `"status": "ok"` and `"reranker": {"available": true}`.
-7. Run `pytest` and `python evaluation/scripts/run_rag_eval.py`; archive baseline JSON.
+7. Run `pytest` and `python tests/eval_live_corpus.py`; archive the baseline JSON.
 
 ---
 
@@ -483,45 +494,38 @@ Use only evidence-based labels: **Not started**, **Designed**, **Implemented**, 
 1. Codebase & security audit report (`rnd2-codebase-audit.html`) — **Completed**.
 2. Aligned PRD (`RND2_V2.0_PRD.md`) — **Completed**.
 3. Aligned Full Technical Implementation Plan (`RND2_V2.0_Technical_Implementation_and_Production_Plan.md`) — **Completed**.
-4. Clean, patched offline source package (`RND2_Client_Build_Patched_Clean.zip`, 1.21 MB) — **Completed**.
-5. Live local `pytest` + `run_rag_eval.py` post-patch baseline report — **Pending execution on local Ollama + BGE host**.
+4. Clean, patched offline source package (`RND2_optimized.zip`) — **Completed**.
+5. Live local `pytest` + `tests/eval_live_corpus.py` post-patch baseline report — **Pending execution on local Ollama + BGE host**.
 6. Post-benchmark optimizations (SSE token streaming, `chat.py` module decomposition, `job_queue.py` graceful shutdown) — **Planned**.
 
 ---
 
 # 26. Final Engineering Acceptance
 
-RND2 is ready for production pilot only after the clean patched package is installed on the target offline host, `GET /health` confirms Ollama + ChromaDB + SQLite + OCR + BGE readiness, `pytest` passes, `python evaluation/scripts/run_rag_eval.py` records the post-patch cold baseline on real hardware, offline egress is verified with network disabled, and backup/restore is tested.
+RND2 is ready for production pilot only after the clean patched package is installed on the target offline host, `GET /health` confirms Ollama + ChromaDB + SQLite + OCR + BGE readiness, `pytest` passes, `python tests/eval_live_corpus.py` records the post-patch cold baseline on real hardware, offline egress is verified with network disabled, and backup/restore is tested.
 
 **Engineering principle:** Speed is valuable, but scope isolation, grounded evidence integrity, zero hardcoded domain hacks, security, and recoverability are non-negotiable.
 
 ---
 
-# 27. Addendum — Sub-1.9 GB Standalone Windows `.exe` Stack, Port Resolution & Final Hygiene
+# 27. Addendum — Zero-PyTorch ONNX Runtime, Offline Asset Budget & Final Hygiene
 
-* **Zero-PyTorch ONNX & `llama-server` Adapters:**
+* **Zero-PyTorch ONNX & Ollama Adapters:**
   * `app/retrieval/onnx_reranker.py` (`RERANKER_BACKEND=onnx`) — INT8 ONNX `bge-reranker-base` (~266.4 MB model + tokenizer) via `onnxruntime` + `tokenizers`.
   * `app/retrieval/onnx_embedder.py` (`EMBEDDING_BACKEND=onnx`) — INT8 ONNX `bge-small-en-v1.5` (~32.4 MB model + tokenizer, 384-d L2-normalized vectors).
-  * `app/retrieval/ollama.py` (`LLM_BACKEND=llama_cpp`) — OpenAI-compatible `/v1/chat/completions` (supporting JSON mode) + `/health` against bundled `bin/llama-server.exe` (~62.6 MB with CPU DLLs) serving `qwen2.5-3b-instruct-q3_k_s.gguf` (~1.35 GB / 1,386.98 MB).
+  * `app/retrieval/ollama.py` (`LLM_BACKEND=ollama`) — Ollama client using the OpenAI-compatible `/v1/chat/completions` endpoint (supporting JSON mode) plus `/api/generate` and `/health`, targeting either local PC Ollama (`OLLAMA_LOCAL_HOST=http://127.0.0.1:11434`) or a remote LAN GPU host (`OLLAMA_REMOTE_HOST`), selectable via `OLLAMA_TARGET`.
   * `app/main.py` (`GET /health`) — verifies `onnxruntime` + `tokenizers` + `RERANKER_MODEL_PATH` automatically when `RERANKER_BACKEND=onnx`.
-* **Smart Port Conflict Resolution (`packaging/windows/launcher.py`):**
-  * Auto-probes `127.0.0.1:11434`. If an external Ollama daemon is detected, `launcher.py` dynamically spins up embedded `bin/llama-server.exe` on dedicated port `11435` and sets `OLLAMA_BASE_URL="http://127.0.0.1:11435"`.
-  * Passes tuned CPU threading parameters (`-c 4096 -t {cpu_count} -tb {cpu_count} -b 512 -ub 256 --prio 2 -np 1`).
-  * Launches FastAPI backend and triggers browser launch to `http://127.0.0.1:8000`.
-* **Audited Offline Asset Deliverable Footprint (Strictly < 1.9 GB):**
-  * `bin/llama-server.exe` (+ DLLs): 62.63 MB
-  * `models/llm/qwen2.5-3b-instruct-q3_k_s.gguf`: 1,386.98 MB
+* **One-Command Loopback Launcher (`run.py`):**
+  * Binds the FastAPI backend and UI to loopback only, opens `http://127.0.0.1:8000` on startup, and resolves the Ollama target before launch via `python run.py --ollama {local,remote}` (also switchable at runtime through `GET/POST /admin/ollama-target`).
+* **Audited Offline ONNX Asset Footprint:**
   * `models/reranker/bge-reranker-base-int8/`: 282.67 MB
   * `models/embeddings/bge-small-en-v1.5-int8/`: 33.12 MB
-  * **Total Uncompressed Runtime Assets:** 1,765.40 MB (1.724 GB) — ~180 MB under the 1.9 GB budget.
+  * **Total Uncompressed ONNX Runtime Assets:** ~315.79 MB (0.308 GB). LLM generation is served by Ollama (`qwen2.5:3b`), not vendored in the release.
 * **Deterministic Guardrails & Fast Gates:**
   * Deterministic citation alignment (`_cite_generated_answer` in 0.001s, eliminating 30-40s LLM citation repair loops).
   * Numeric claim validation with citation stripping `(Page N)` to prevent false positive figure rejection, plus verbatim passage extractive recovery fallback.
   * Fast clean abstention via `_has_unmatched_question_anchor` and expanded `_DENIAL_CUE` (`provide`, `state`, `specify`, `give`, `disclose`, `found`, etc.) outputting standardized `ABSTENTION`.
   * OCR typo normalization (`milion` -> `million`).
-* **Windows Packaging Suite (`packaging/windows/` + `requirements-exe.txt`):**
-  * `packaging/windows/launcher.py`, `rnd2.spec` (PyInstaller `--onedir`), `installer.iss` (Inno Setup `lzma2/ultra64` → `dist_installer/RND2_Setup.exe`), `env.exe.template`, and `build_windows_exe.ps1`.
-  * Fast 10-case verification harness `scripts/benchmark_10.py` certifying latency `< 30s` and ground-truth accuracy.
 * **Hygiene Updates:**
   * Bare citation-only replies (`[1], [2], [3], [4]`) are rejected by both `citations.py` and `chat.py` (`abstained=True`).
   * Deleted unreferenced dead modules (`app/evaluation/question_suite.py`, `app/rag/answer_schema.py`, orphaned `app/ui/{components,pages,styles,styles_loader.py}`), dead duplicate functions in `chat.py`, stale `data/*` runtime files, and old `evaluation/audit/` dumps.
@@ -544,5 +548,3 @@ RND2 is ready for production pilot only after the clean patched package is insta
   * Added `OLLAMA_TARGET` (`local` | `remote`), `OLLAMA_LOCAL_HOST` (`http://127.0.0.1:11434`), and saved `OLLAMA_REMOTE_HOST` without breaking explicit `OLLAMA_HOST`/`REQUIRE_REMOTE_OLLAMA` overrides (`ContextVar` constructor tracking in `Settings`).
   * Exposed `switch_ollama_target()` / `get_ollama_target_info()` via `GET/POST /admin/ollama-target`, `python run.py --ollama {local,remote}`, and `python scripts/switch_ollama.py {local,remote,status}`.
   * Removed the unused `models/llm/qwen2.5-3b-instruct-q3_k_s.gguf` artifact (`1.354 GiB` reclaimed; recorded in `models/llm/LEGACY_ARTIFACT.md`).
-* **Universal 100-Case Evaluation Harness (`evaluation/benchmark_100_universal/`):**
-  * Added `benchmark_100.jsonl` and `run_benchmark_100.py` covering all 20 live documents plus multi-document comparison, calculation, missing-evidence abstention, and universal general chat.

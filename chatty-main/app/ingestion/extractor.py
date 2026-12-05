@@ -1194,6 +1194,18 @@ def _check_archive_limits(path: Path, suffix: str) -> None:
         raise ValueError(f"Invalid {suffix} archive: {exc}") from exc
 
 
+def _section_identifier(document_id: str, heading: str | None) -> str | None:
+    """Stable per-document section id derived from the normalized heading.
+
+    Preserves a stable parent link across chunks without inventing a heading:
+    chunks that inherit the same section heading share the same section id.
+    """
+    normalized = re.sub(r"\s+", " ", str(heading or "")).strip().casefold()
+    if not normalized:
+        return None
+    return hashlib.sha256(f"{document_id}|section|{normalized}".encode("utf-8")).hexdigest()[:16]
+
+
 def ingest(path: str, content: bytes | None = None, owner_id: str = "local", progress_callback=None,
            filename: str | None = None, job_id: str | None = None) -> dict:
     """Persist, extract and index a document using bounded extraction/index batches.
@@ -1324,11 +1336,13 @@ def ingest(path: str, content: bytes | None = None, owner_id: str = "local", pro
                 block_heading = derive_section_heading(block_text, prior_heading=current_heading)
                 if block_heading:
                     current_heading = block_heading
+                block_section_id = _section_identifier(document_id, block_heading)
                 extracted_out.write(json.dumps({
                     "evidence_id": block_id, "document_id": document_id,
                     "source_location": location, "source_unit": location,
                     "block_index": block_count - 1, "extraction_method": extraction_method,
                     "page_number": page_num, "section_heading": block_heading,
+                    "section_id": block_section_id,
                     "text_sha256": block_hash, "char_count": len(block_text), "text": block_text,
                 }, ensure_ascii=False) + "\n")
                 if sample_chars < 100_000:
@@ -1344,6 +1358,7 @@ def ingest(path: str, content: bytes | None = None, owner_id: str = "local", pro
                     chunk_heading = derive_section_heading(chunk, prior_heading=current_heading)
                     if chunk_heading:
                         current_heading = chunk_heading
+                    chunk_section_id = _section_identifier(document_id, chunk_heading)
                     table_meta = extract_table_metadata(
                         chunk,
                         location,
@@ -1387,6 +1402,8 @@ def ingest(path: str, content: bytes | None = None, owner_id: str = "local", pro
                         "page_start": (table_meta or {}).get("page_start", page_num),
                         "page_end": (table_meta or {}).get("page_end", page_num),
                         "section_heading": chunk_heading,
+                        "section_id": chunk_section_id,
+                        "parent_section_id": block_section_id,
                         "content_type": c_type,
                         "table_id": (table_meta or {}).get("table_id"),
                         "table_metadata": table_meta,
@@ -1457,6 +1474,8 @@ def ingest(path: str, content: bytes | None = None, owner_id: str = "local", pro
                                  "page_start": item.get("page_start"),
                                  "page_end": item.get("page_end"),
                                  "section_heading": item.get("section_heading"),
+                                 "section_id": item.get("section_id"),
+                                 "parent_section_id": item.get("parent_section_id"),
                                  "content_type": item.get("content_type", "paragraph"),
                                  "table_id": item.get("table_id"),
                                  "table_metadata": item.get("table_metadata"),

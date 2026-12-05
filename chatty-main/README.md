@@ -111,8 +111,8 @@ When using a remote GPU host (`11434`), ensure Ollama listens on LAN and restric
 # Full 22-case live corpus evaluation
 .\.venv\Scripts\python.exe tests\eval_live_corpus.py
 
-# 100-case universal + document-specific live benchmark (all 20 corpus documents + general/calc/abstain/compare)
-.\.venv\Scripts\python.exe evaluation\benchmark_100_universal\run_benchmark_100.py
+# Offline retrieval evaluation against a labelled JSONL question set
+.\.venv\Scripts\python.exe scripts\evaluate_retrieval.py path\to\eval.jsonl
 ```
 
 ---
@@ -122,13 +122,14 @@ When using a remote GPU host (`11434`), ensure Ollama listens on LAN and restric
 | Key | Default | Description |
 | :--- | :--- | :--- |
 | `LLM_BACKEND` | `ollama` | Must be `ollama` when `REQUIRE_REMOTE_OLLAMA=true` |
-| `OLLAMA_TARGET` | `remote` (`.env.example`) / `local` | Active Ollama profile (`local` or `remote`) |
+| `OLLAMA_TARGET` | `local` | Active Ollama profile (`local` or `remote`) |
 | `OLLAMA_LOCAL_HOST` | `http://127.0.0.1:11434` | Local PC Ollama endpoint when `OLLAMA_TARGET=local` |
 | `OLLAMA_REMOTE_HOST` | `""` | Saved LAN GPU Ollama endpoint when `OLLAMA_TARGET=remote` |
 | `REQUIRE_REMOTE_OLLAMA` | `true` | Blocks loopback/local CPU fallback when in remote mode |
 | `OLLAMA_HOST` | `""` (required) | Active Ollama endpoint (auto-synced by target switcher) |
 | `GENERATION_MODEL` | `qwen2.5:3b` | Pinned Ollama generation model |
-| `OLLAMA_KEEP_ALIVE` | `30m` | Residency hint (`-1` keeps model loaded between turns) |
+| `ANSWER_MAX_TOKENS` | `480` | Maximum tokens generated per answer |
+| `OLLAMA_KEEP_ALIVE` | `30m` (`.env.example` uses `5m`) | Residency hint (`-1` keeps model loaded between turns) |
 | `ALLOW_LAN_ACCESS` | `false` | Opt-in LAN binding (`0.0.0.0`) and private-LAN host validation |
 | `API_ACCESS_TOKEN` | `""` | Optional Bearer/`X-API-Key` token required for API endpoints when set |
 | `RATE_LIMIT_REQUESTS_PER_MINUTE` | `120` | Per-IP rate cap on `/chat`, `/documents/upload`, `/admin/*` |
@@ -137,6 +138,6 @@ When using a remote GPU host (`11434`), ensure Ollama listens on LAN and restric
 | `CACHE_TTL_SECONDS` | `345600` | Persistent cache lifetime in seconds (4 days) |
 | `LLM_QUERY_UNDERSTANDING_ENABLED` | `false` | Optional pre-retrieval LLM JSON parser (`true` uses `QUERY_UNDERSTANDING_MAX_TOKENS`) |
 | `QUERY_UNDERSTANDING_MAX_TOKENS` | `120` (`256` recommended when enabled) | Max tokens for optional JSON query understanding |
-| `MODEL_CONTEXT_TOKENS` | `8192` | Prompt + output token budget passed as `num_ctx` |
+| `MODEL_CONTEXT_TOKENS` | `5120` | Prompt + output token budget passed as `num_ctx` |
 | `MAX_CONTEXT_CHARS` | `9200` | Evidence character ceiling per prompt |
-| `VERIFY_ANSWERS` | `false` | Optional second-pass LLM verifier; deterministic claim/numeric checks always run |
+| `VERIFICATION_MODE` | `selective` | Claim verification mode: `off`, `selective` (default; same-model second pass only for risky drafts), or `always`. Legacy `VERIFY_ANSWERS` maps true→always / false→off; deterministic claim & numeric checks always run. |

@@ -114,7 +114,7 @@ def test_reranker_balances_multi_doc_candidates_into_bge_pool(monkeypatch):
     ]
     rr.rerank("Compare Alpha and Beta metrics", hits)
     assert any(cid.startswith("b") for cid in scored_ids)
-    assert len(scored_ids) == 18
+    assert len(scored_ids) == 24
 
 
 def test_onnx_reranker_length_sorted_batching_preserves_order(monkeypatch, tmp_path):
@@ -171,10 +171,15 @@ def test_reranker_pre_bge_page_deduplication_prefers_distinct_pages(monkeypatch)
         for p in range(1, 18)
     ]
     rr.rerank("What is the topic note?", hits)
-    assert len(scored_ids) == 18
+    # Two chunks per page are allowed into the cross-encoder window so a split
+    # answer's sibling chunk is not discarded before it can be scored.
+    assert len(scored_ids) == 22
     assert scored_ids.count("dup_0") == 1
-    assert all(f"dup_{i}" not in scored_ids for i in range(1, 5))
+    assert scored_ids[:2] == ["dup_0", "dup_1"]
+    # Distinct pages remain represented before same-page overflow.
     assert "uniq_17" in scored_ids
+    assert scored_ids.index("uniq_17") < scored_ids.index("dup_2")
+
 
 
 def test_acronym_title_equivalence_in_sufficiency_selector_and_lexical_store():

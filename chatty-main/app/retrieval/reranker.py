@@ -15,6 +15,10 @@ _DETERMINISTIC_MAX = 1.36
 # once per process and cached here.
 _bge_encoder = None
 
+# Optional score trace for offline diagnosis; disabled in normal operation.
+_TRACE_SCORES = False
+_SCORE_TRACE: dict[str, dict] = {}
+
 _STOP = {"the", "and", "for", "with", "what", "when", "where", "which", "who", "does",
          "from", "that", "this", "are", "was", "how", "about", "into", "you", "is",
          "a", "an", "of", "to", "in", "on", "it", "be", "by", "as"}
@@ -22,7 +26,7 @@ _STOP = {"the", "and", "for", "with", "what", "when", "where", "which", "who", "
 # passage itself, so it must not outrank it merely because it repeats the
 # subject's name; it is demoted unless the question is actually about it.
 _APPARATUS = re.compile(
-    r"(about this edition|copyright|isbn|transcription, correction|"
+    r"(about this edition|(?:copyright\s*(?:©|\(c\)|\d{4}|notice|holder|page|information|statement|permission))|©\s*\d{4}|isbn|transcription, correction|"
     r"editorial commentary|\[(?:[A-Za-z0-9_.-]*(?:staff|editor|transcrib|annotat|curat)[A-Za-z0-9_.-]*)\]|^\s*glossary\s*$|^\s*index\s*$|"
     r"all rights reserved|(?:read|browse)\s+and\s+download\s+(?:free\s+)?(?:books?|texts?|ebooks?|documents?)|downloaded from [a-z0-9.-]+|"
     r"index\s+to\s+exhibits|consent\s+of\s+independent\s+registered\s+public\s+accounting|"
@@ -277,10 +281,26 @@ def rerank(query: str, hits: list[dict], limit: int | None = None) -> list[dict]
                     item["_pin_boost"] = max(float(item.get("_pin_boost") or 0.0), 0.25)
         # Metadata-aware boost: honor explicit section headings and structured tables cleanly.
         sec_heading = str(meta.get("section_heading") or "").strip().lower()
+        sec_terms = {t for t in _tokens(sec_heading) if len(t) > 2}
         if sec_heading and q_terms:
-            sec_terms = {t for t in _tokens(sec_heading) if len(t) > 2}
             if sec_terms and (sec_terms & q_terms):
                 factor *= 1.08
+            # Role/heading alignment (metadata filtering): when the question asks
+            # for a titled role and the chunk sits under that exact section
+            # heading, its lexical overlap is usually low ("GOVERNOR: Sanjay
+            # Malhotra") even though it is the precise answer. Promote it enough
+            # to enter the cross-encoder window.
+            role_roots = {
+                "governor", "chairman", "chairperson", "chair", "ceo", "cfo",
+                "cto", "coo", "president", "director", "deputy", "secretary",
+                "treasurer", "author", "editor", "publisher", "founder",
+                "auditor", "manager", "officer",
+            }
+            q_roots = {t.rstrip("s") for t in q_terms if len(t) > 2}
+            heading_roots = {t.rstrip("s") for t in sec_terms}
+            if q_roots & role_roots and heading_roots & role_roots:
+                factor *= 1.65
+                item["_pin_boost"] = max(float(item.get("_pin_boost") or 0.0), 0.32)
         if meta.get("content_type") == "table" and re.search(
             r"\b(?:table|tabulate|specifications?|specs?|columns?|rows?|matrix|schedule|capacity|figures?|metrics?|numbers?)\b",
             q_low,
@@ -317,16 +337,31 @@ def rerank(query: str, hits: list[dict], limit: int | None = None) -> list[dict]
         item["_rerank_base"] = item["rerank_score"]
         item["_rerank_factor"] = factor
         item["rerank_score"] = item["_rerank_base"] * factor
+        if _TRACE_SCORES:
+            _SCORE_TRACE[str(hit.get("id"))] = {
+                "base": item["_rerank_base"], "factor": factor,
+                "coverage": coverage, "hybrid": hybrid, "semantic": semantic,
+                "lexical": hit.get("lexical_similarity"), "fusion": fusion,
+                "dense_rank": hit.get("dense_rank"), "keyword_rank": hit.get("keyword_rank"),
+                "exact_number": number_match, "answer": answer_cue,
+                "score": item["rerank_score"],
+            }
         ranked.append(item)
 
     ranked.sort(key=lambda h: h["rerank_score"], reverse=True)
-    # Bounded candidate pool for local cross-encoder: evidence selector selects at most
-    # top_k (typically <= 8) chunks. Deduplicating overlapping same-page chunks before BGE
-    # ensures the 18-slot budget scores up to 18 distinct pages instead of clustering on 5-6 pages.
-    pool_size = min(len(ranked), max(16, (limit * 3) if limit else 18))
+    # Bounded candidate pool for the local cross-encoder. A retrieved page is
+    # often split into several chunks, and the answer can live in the sibling
+    # chunk rather than the highest-scoring one. Keeping two chunks per page (three
+    # for table/comparison questions) lets BGE rescore them instead of discarding
+    # the genuinely answering sibling before it is ever seen.
+    pool_size = min(
+        len(ranked),
+        max(int(getattr(settings, "reranker_pool_size", 24) or 24),
+            (limit * 4) if limit else 24),
+    )
 
     table_or_multi = bool(re.search(r"\b(?:table|tabulate|compare|comparison|contrast)\b", query or "", re.I))
-    max_per_page = 2 if table_or_multi else 1
+    max_per_page = 3 if table_or_multi else 2
 
     def _page_dedup_order(items: list[dict]) -> list[dict]:
         primary: list[dict] = []
@@ -383,6 +418,58 @@ def rerank(query: str, hits: list[dict], limit: int | None = None) -> list[dict]
         ordered_for_bge = _page_dedup_order(ranked)
         to_rerank = ordered_for_bge[:pool_size]
         tail = ordered_for_bge[pool_size:]
+
+    # Route-strong promotion. Dense and FTS are independent retrieval routes: an
+    # FTS-only hit has no semantic neighbour and its blended similarity is capped
+    # at ``lexical_weight * lexical``, so a lexically perfect gold chunk can sit
+    # at rank 60+ even though the keyword route ranked it in the top dozen. Admit
+    # the strongest candidates from each route into the cross-encoder window so a
+    # confirmed answer is rescored by BGE instead of being buried by the hand-
+    # weighted blend before the cross-encoder ever sees it.
+    selected_ids = {id(item) for item in to_rerank}
+    route_budget = min(16, max(8, pool_size // 2))
+    promoted: list[dict] = []
+
+    def _promote(route_items, count: int) -> None:
+        added = 0
+        for candidate in route_items:
+            if added >= count or len(promoted) >= route_budget:
+                return
+            key = id(candidate)
+            if key in selected_ids:
+                continue
+            selected_ids.add(key)
+            promoted.append(candidate)
+            added += 1
+
+    keyword_route = sorted(
+        (item for item in ranked if item.get("keyword_rank") is not None),
+        key=lambda item: float(item.get("keyword_rank") or 0.0),
+    )
+    _promote(keyword_route, 12)
+    dense_route = sorted(
+        (item for item in ranked if item.get("dense_rank") is not None),
+        key=lambda item: float(item.get("dense_rank") or 0.0),
+    )
+    _promote(dense_route, 6)
+    fusion_route = sorted(
+        (item for item in ranked if float(item.get("fusion_score") or 0.0) > 0.0),
+        key=lambda item: float(item.get("fusion_score") or 0.0), reverse=True,
+    )
+    _promote(fusion_route, 4)
+
+    # Admit route-strong candidates first, then the deterministic pool. If a
+    # pair cap is configured, keep the highest-priority pairs and leave every
+    # displaced candidate in the result tail (scored deterministically, not by
+    # the cross-encoder) so bounding cost never drops a candidate entirely.
+    combined = promoted + to_rerank
+    max_pairs = max(0, int(getattr(settings, "reranker_max_bge_pairs", 0) or 0))
+    if max_pairs and len(combined) > max_pairs:
+        combined = combined[:max_pairs]
+    if promoted or max_pairs:
+        to_rerank = combined
+        kept_ids = {id(item) for item in to_rerank}
+        tail = [item for item in ranked if id(item) not in kept_ids]
 
     _apply_bge(query, to_rerank)
     weight = max(0.0, min(1.0, float(getattr(settings, "reranker_bge_weight", 0.7))))
@@ -446,6 +533,41 @@ def _sigmoid(value):
         return 0.0 if value < 0 else 1.0
 
 
+def _rerank_window(query: str, text: str, max_chars: int) -> str:
+    """Return a query-focused window for chunks longer than the model can see.
+
+    Index chunks are normally bounded by ``chunk_size`` and fit the cross-encoder
+    window. This fallback only runs for oversized table/overflow chunks, selecting
+    the contiguous sentence window with the best query-term coverage instead of
+    always passing the head of the chunk (which can hide a trailing answer row).
+    """
+    body = str(text or "")
+    if len(body) <= max_chars:
+        return body
+    terms = {t for t in _tokens(query) if len(t) > 2 and t not in _STOP}
+    pieces = [p for p in re.split(r"(?<=[.!?])\s+|\n+", body) if p.strip()]
+    if not pieces:
+        return body[:max_chars]
+    best_text = body[:max_chars]
+    best_score = len(terms & set(_tokens(best_text)))
+    for start in range(len(pieces)):
+        parts: list[str] = []
+        length = 0
+        for piece in pieces[start:]:
+            if parts and length + len(piece) + 1 > max_chars:
+                break
+            parts.append(piece)
+            length += len(piece) + 1
+        if not parts:
+            continue
+        window = " ".join(parts)
+        score = len(terms & set(_tokens(window)))
+        if score > best_score:
+            best_score = score
+            best_text = window
+    return best_text[:max_chars]
+
+
 def _bge_pair_scores(query, ranked):
     """Return a 0..1 relevance score for every retrieved (query, chunk) pair.
 
@@ -460,11 +582,13 @@ def _bge_pair_scores(query, ranked):
         with inference_slot("reranking"):
             return score_pairs(query, texts, model_dir=model_dir, batch_size=8)
     encoder = _load_bge()
-    texts = [hit.get("text", "") or "" for hit in ranked]
+    window_chars = max(400, int(getattr(settings, "reranker_window_chars", 1400) or 1400))
+    max_length = max(128, int(getattr(settings, "reranker_max_length", 384) or 384))
+    texts = [_rerank_window(query, hit.get("text", "") or "", window_chars) for hit in ranked]
     from app.retrieval.ollama import inference_slot
     with inference_slot("reranking"):
         try:
-            raw = encoder.predict([(query, text) for text in texts], max_length=256, batch_size=8)
+            raw = encoder.predict([(query, text) for text in texts], max_length=max_length, batch_size=8)
         except TypeError:
             raw = encoder.predict([(query, text) for text in texts])
     return [_sigmoid(value) for value in raw]

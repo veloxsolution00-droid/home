@@ -279,6 +279,8 @@ def normalize_hit_metadata(meta: dict[str, Any], *, chunk_id: str = "") -> dict[
         "page_start": m.get("page_start") if m.get("page_start") is not None else page_num,
         "page_end": m.get("page_end") if m.get("page_end") is not None else page_num,
         "section_heading": m.get("section_heading") or None,
+        "section_id": m.get("section_id") or None,
+        "parent_section_id": m.get("parent_section_id") or None,
         "content_type": content_type,
         "table_metadata": table_meta,
     }
