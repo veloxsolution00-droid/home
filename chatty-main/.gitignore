@@ -68,6 +68,6 @@ __pycache__/
 venv/
 .venv/
 
-# Frontend build
-app/frontend/dist/
+
+
 
