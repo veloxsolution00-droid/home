@@ -36,4 +36,38 @@ evaluation/implementation_test_results.json
 build
 build_windows.log/
 install_test.log/
+# ZIP archives
+*.zip
+
+# Evaluation and benchmark data
 evaluation/
+evaluations/
+benchmark/
+benchmarks/
+benchmark_data/
+
+# Packaged application
+_rnd2_test/
+
+# Ollama models
+**/ollama/models/
+**/ollama/blobs/
+
+# ML models
+**/models/
+*.onnx
+
+# Vector databases
+**/chroma_db/
+**/chroma.sqlite3
+**/documents.sqlite3
+
+# Python generated files
+__pycache__/
+*.pyc
+venv/
+.venv/
+
+# Frontend build
+app/frontend/dist/
+
