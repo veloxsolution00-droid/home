@@ -3307,10 +3307,9 @@ def _answer_one_impl(question, indexed, owner_id, doc_types=None, response_mode=
             f"{type_line}"
             f"{completeness_line}"
             f"QUESTION TYPE: {task_type}\nQUESTION: {normalized}\n{local_conflict_note}<EVIDENCE>\n{evidence_text}\n</EVIDENCE>\n"
-            "Use ONLY the EVIDENCE inside <EVIDENCE>. Check [1] first, then [2]..[N] if needed. "
-            "Answer every part that the EVIDENCE supports, copying exact entity names, technical terms, phrases, figures, and units VERBATIM (do not paraphrase key terms or use placeholders like $XX). "
-            "NEVER calculate new percentages, ratios, totals, or counts not written verbatim in <EVIDENCE>. "
-            "End every factual sentence with its source number such as [1].\nANSWER:"
+            "Use ONLY the EVIDENCE inside <EVIDENCE>; Answer every part that the EVIDENCE supports, "
+            "checking table column years/labels, keeping exact figures and units verbatim (never using placeholders like $XX), listing every requested detail or conflicting value, correcting any false premise, "
+            "and ending every factual sentence with its source number such as [1].\nANSWER:"
         )
 
     required_doc_coverage = is_multi_doc_compare or is_broad_overview_compare

@@ -460,7 +460,7 @@ class Settings(BaseSettings):
     # LLM CONTEXT CONFIGURATION
 
     max_context_chars: int = 9200
-    model_context_tokens: int = 8192
+    model_context_tokens: int = 5120
     context_safety_tokens: int = 400
     context_chars_per_token: float = 2.6
 
@@ -474,8 +474,8 @@ class Settings(BaseSettings):
     # CACHE CONFIGURATION
 
 
-    cache_enabled: bool = True
-    persistent_cache_enabled: bool = True
+    cache_enabled: bool = False
+    persistent_cache_enabled: bool = False
     cache_ttl_seconds: int = 345600
     cache_max_entries: int = 2000
 
