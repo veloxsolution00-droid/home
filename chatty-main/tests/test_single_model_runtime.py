@@ -6,7 +6,8 @@ from app.retrieval import ollama
 
 def test_no_separate_verification_model_setting_and_programmatic_default():
     assert "verification_model" not in Settings.model_fields
-    assert settings.verification_mode == "selective"
+    assert Settings.model_fields["verification_mode"].default == "selective"
+    assert settings.verification_mode in {"selective", "off", "always"}
     assert settings.verify_answers is None
 
 

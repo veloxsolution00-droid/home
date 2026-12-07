@@ -65,22 +65,6 @@ export default function Composer({
           </select>
         </div>
 
-        <div className="control-group">
-          <label className="control-label">RESPONSE MODE</label>
-          <select
-            className="chat-select"
-            value={responseMode}
-            onChange={e => setResponseMode(e.target.value)}
-            title={responseModes.find(m => m.id === responseMode)?.desc}
-          >
-            {responseModes.map(m => (
-              <option key={m.id} value={m.id}>
-                {m.label}
-              </option>
-            ))}
-          </select>
-        </div>
-
         {scopeMode === 'selected' && (
           <div className="control-group target-doc-group">
             <label className="control-label">TARGET DOCUMENT</label>

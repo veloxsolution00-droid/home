@@ -77,12 +77,6 @@ export default function ChatWorkspace({
                 <span>{indexedChunks.toLocaleString()} Searchable Passages</span>
               </div>
               <div className="metric-chip">
-                <Gauge size={13} />
-                <span>
-                  {responseModes.find(m => m.id === responseMode)?.badge || '480'} Max Tokens
-                </span>
-              </div>
-              <div className="metric-chip">
                 <ShieldCheck size={13} />
                 <span>Local & Secure</span>
               </div>

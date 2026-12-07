@@ -355,7 +355,7 @@ class Settings(BaseSettings):
     # --------------------------------------------------
 
     # Balance semantic and lexical retrieval.
-    hybrid_lexical_weight: float = 0.35
+    hybrid_lexical_weight: float = 0.45
 
     # Number of lexical candidates.
     lexical_candidate_limit: int = 120
@@ -368,7 +368,7 @@ class Settings(BaseSettings):
     # already promotes the top dense/keyword/fusion candidates into its window.
     # Keep equal weights unless a new full reranked ablation proves otherwise.
     rrf_dense_weight: float = 1.0
-    rrf_lexical_weight: float = 1.0
+    rrf_lexical_weight: float = 1.25
     rrf_hybrid_weight: float = 1.0
 
     # --------------------------------------------------
@@ -460,7 +460,7 @@ class Settings(BaseSettings):
     # LLM CONTEXT CONFIGURATION
 
     max_context_chars: int = 9200
-    model_context_tokens: int = 5120
+    model_context_tokens: int = 8192
     context_safety_tokens: int = 400
     context_chars_per_token: float = 2.6
 

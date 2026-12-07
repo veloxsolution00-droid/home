@@ -356,8 +356,8 @@ def rerank(query: str, hits: list[dict], limit: int | None = None) -> list[dict]
     # the genuinely answering sibling before it is ever seen.
     pool_size = min(
         len(ranked),
-        max(int(getattr(settings, "reranker_pool_size", 24) or 24),
-            (limit * 4) if limit else 24),
+        max(int(getattr(settings, "reranker_pool_size", 14) or 14),
+            (limit * 2) if limit else 14),
     )
 
     table_or_multi = bool(re.search(r"\b(?:table|tabulate|compare|comparison|contrast)\b", query or "", re.I))
@@ -442,6 +442,12 @@ def rerank(query: str, hits: list[dict], limit: int | None = None) -> list[dict]
             promoted.append(candidate)
             added += 1
 
+    subject_route = sorted(
+        ranked,
+        key=lambda item: (float(item.get("query_term_coverage") or 0.0), float(item.get("similarity") or 0.0)),
+        reverse=True,
+    )
+    _promote(subject_route, 6)
     keyword_route = sorted(
         (item for item in ranked if item.get("keyword_rank") is not None),
         key=lambda item: float(item.get("keyword_rank") or 0.0),

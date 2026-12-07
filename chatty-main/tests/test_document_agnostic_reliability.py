@@ -287,3 +287,44 @@ def test_named_document_year_disambiguation_supports_historical_editions():
     ]
     selected = _named_documents_in_corpus("What does the Hydrology Survey report 1998 say about aquifer recharge?", docs)
     assert selected == ["d_1998"]
+
+
+def test_refine_generated_draft_repairs_malformed_and_leading_citations():
+    from app.rag.chat import _refine_generated_draft
+    hits = [
+        {"text": "Clean energy accounts for 60 percent of global energy investment.", "metadata": {"document_id": "d1"}},
+        {"text": "Data center revenue grew 68% year-over-year.", "metadata": {"document_id": "d2"}},
+    ]
+    malformed = _refine_generated_draft("How much did data center revenue grow?", "Data center revenue grew 68% [2 [2].", hits)
+    assert "[2]" in malformed
+    assert "[2 [2" not in malformed
+
+    leading = _refine_generated_draft("What share is clean energy?", "[1]\n60 percent of global energy investment.", hits)
+    assert leading.startswith("60 percent")
+    assert "[1]" in leading
+
+    entity_brackets = _refine_generated_draft("Which entities are mentioned?", "[Foodhall Franchises Limited] grew 68% [2].", hits)
+    assert "[Foodhall Franchises Limited]" not in entity_brackets
+    assert "Foodhall Franchises Limited" in entity_brackets
+    assert "[2]" in entity_brackets
+
+
+def test_named_document_edition_comparison_preserves_both_editions():
+    from app.rag.chat import _named_documents_in_corpus
+    docs = [
+        {
+            "document_id": "d_2024",
+            "filename": "AcmeCorp 2024 Annual Report.pdf",
+            "source_metadata": {"document_aliases": {"aliases": ["acmecorp annual report 2024"], "upper_acronyms": [], "primary_years": ["2024"]}},
+        },
+        {
+            "document_id": "d_2025",
+            "filename": "AcmeCorp 2025 Annual Report.pdf",
+            "source_metadata": {"document_aliases": {"aliases": ["acmecorp annual report 2025"], "upper_acronyms": [], "primary_years": ["2025"]}},
+        },
+    ]
+    assert _named_documents_in_corpus("How many patents did AcmeCorp hold in its 2024 Annual Report?", docs) == ["d_2024"]
+    assert _named_documents_in_corpus("How many patents did AcmeCorp hold in its 2025 Annual Report?", docs) == ["d_2025"]
+    both = _named_documents_in_corpus("Compare AcmeCorp patents in 2024 and 2025.", docs)
+    assert set(both) == {"d_2024", "d_2025"}
+
