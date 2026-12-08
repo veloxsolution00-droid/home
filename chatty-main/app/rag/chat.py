@@ -2307,6 +2307,25 @@ def _fit_evidence_hits_to_prompt(
             removable = idx
             break
         if removable is None or (len(current) <= 1 and not preserve_document_coverage):
+            # Proportionally truncate the longest chunks before failing closed
+            if preserve_document_coverage and current and any(len(str(h.get("text") or "")) > 400 for h in current):
+                truncated = []
+                for h in current:
+                    hc = dict(h)
+                    txt = str(hc.get("text") or "")
+                    if len(txt) > 400:
+                        hc["text"] = txt[:max(300, int(len(txt) * 0.65))]
+                    truncated.append(hc)
+                current = truncated
+                evidence = "\n\n".join(_format_evidence_block(i, hit) for i, hit in enumerate(current, 1))
+                prompt = prompt_builder(evidence, current)
+                budget = validate_prompt_context_budget(prompt, system_prompt, max_output_tokens=max_tokens)
+                if budget["within_budget"]:
+                    return {
+                        "fits": True, "hits": current, "evidence": evidence, "prompt": prompt,
+                        "budget": budget, "original_chunks": original_count,
+                        "dropped_chunks": original_count - len(current),
+                    }
             break
         current.pop(removable)
 
@@ -3184,7 +3203,7 @@ def _answer_one_impl(question, indexed, owner_id, doc_types=None, response_mode=
         guidance = answer_instructions(task_type)
     type_guidance = _TYPE_GUIDANCE.get(doc_type, "")
     _EXPLICIT_CALC_RE = re.compile(
-        r"(?i)\b(calculate|compute|sum|difference|ratio|average|total|percentage\s+(?:change|increase|decrease|of)|how\s+much\s+(?:more|less|higher|lower))\b"
+        r"(?i)\b(calculate|compute|sum|average|total)\b"
     )
     if task_type == "calculation" and _EXPLICIT_CALC_RE.search(normalized):
         plan_prefix = (
@@ -3307,8 +3326,8 @@ def _answer_one_impl(question, indexed, owner_id, doc_types=None, response_mode=
             f"{type_line}"
             f"{completeness_line}"
             f"QUESTION TYPE: {task_type}\nQUESTION: {normalized}\n{local_conflict_note}<EVIDENCE>\n{evidence_text}\n</EVIDENCE>\n"
-            "Use ONLY the EVIDENCE inside <EVIDENCE>; Answer every part that the EVIDENCE supports, "
-            "checking table column years/labels, keeping exact figures and units verbatim (never using placeholders like $XX), listing every requested detail or conflicting value, correcting any false premise, "
+            "Use ONLY the EVIDENCE inside <EVIDENCE>; Prioritize [1] when it directly answers the question, and preserve exact names, terms, and figures from <EVIDENCE>. "
+            "Answer every part that the EVIDENCE supports, checking table column years/labels, keeping exact figures and units verbatim (never using placeholders like $XX), listing every requested detail or conflicting value, correcting any false premise, "
             "and ending every factual sentence with its source number such as [1].\nANSWER:"
         )
 
