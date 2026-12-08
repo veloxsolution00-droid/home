@@ -301,7 +301,7 @@ class Settings(BaseSettings):
     embedding_model: str = "bge-small-en-v1.5-int8"
 
     temperature: float = 0.0
-    ollama_connect_timeout: float = 1.0
+    ollama_connect_timeout: float = 0.1
     timeout: int = 300
 
     # Generation limits

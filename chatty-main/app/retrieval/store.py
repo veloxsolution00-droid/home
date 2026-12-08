@@ -103,8 +103,18 @@ def _quote_fts_term(term):
     return f'"{term.replace(chr(34), "")}"'
 
 
+_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+
+
 def _fts_query(question_terms):
-    return " OR ".join(_quote_fts_term(term) for term in sorted(question_terms))
+    expanded: list[str] = []
+    for term in sorted(question_terms):
+        expanded.append(_quote_fts_term(term))
+        if _EMAIL_RE.fullmatch(term):
+            for part in re.split(r"[@.]+", term):
+                if part and part not in question_terms:
+                    expanded.append(_quote_fts_term(part))
+    return " OR ".join(expanded)
 
 
 def _fts_rare_query(terms):

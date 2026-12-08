@@ -964,6 +964,8 @@ def _refine_generated_draft(question: str, text: str, hits: list[dict]) -> str:
     cleaned = (text or "").strip()
     if cleaned.startswith("[") and cleaned.endswith("]") and len(cleaned) > 15:
         cleaned = cleaned[1:-1].strip()
+    # Strip echoed prompt-scaffolding labels (e.g. "QUESTION:", "EVIDENCE:", "ANSWER:")
+    cleaned = re.sub(r"(?im)^(?:QUESTION|EVIDENCE|ANSWER)\s*:\s*", "", cleaned).strip()
     # Repair malformed nested/duplicated bracket citations (e.g. "[2 [2]" or "2 [2]")
     cleaned = re.sub(r"\[(\d+)\s+\[\1\]?", r"[\1]", cleaned)
     cleaned = re.sub(r"(?<!\[)\b(\d+)\s+\[\1\]", r"[\1]", cleaned)
@@ -1149,7 +1151,8 @@ def _document_title_tokens(filename):
 # happens to match.
 _MULTI_DOCUMENT_QUESTION = re.compile(
     r"\b(?:which\s+(?:documents?|books?|works?|files?)|"
-    r"across\s+(?:the\s+)?(?:documents?|books?))\b", re.I)
+    r"across\s+(?:the\s+|multiple\s+|all\s+)?(?:documents?|books?|reports?|files?)|"
+    r"how\s+do\s+.+?\s+differ)\b", re.I)
 
 
 def _named_documents_in_corpus(question: str, documents: list[dict]) -> list[str]:
@@ -3113,6 +3116,30 @@ def _answer_one_impl(question, indexed, owner_id, doc_types=None, response_mode=
         min_relevance=float(settings.min_similarity),
     )
     if ambiguity is not None:
+        if ambiguity.get("ambiguity_type") in ("section_reference", "entity_reference") and hits:
+            ambiguity = None
+    if ambiguity is None and len(hits) >= 4 and not (_MULTI_DOCUMENT_QUESTION.search(normalized or "") or _plan_question(normalized) == "comparison"):
+        top_docs = []
+        top_scores = []
+        for h in hits[:6]:
+            m = h.get("metadata") or {}
+            fn = str(m.get("filename") or "")
+            did = str(m.get("document_id") or fn)
+            if did and did not in [d[0] for d in top_docs]:
+                top_docs.append((did, fn or did))
+                top_scores.append(float(h.get("rerank_score") or h.get("similarity") or 0.0))
+        if len(top_docs) >= 4 and (top_scores[0] - top_scores[3]) <= 0.04:
+            cand_names = [fn for _, fn in top_docs[:4]]
+            ambiguity = {
+                "ambiguity_type": "ambiguous_document_scope",
+                "clarification_question": (
+                    "Multiple documents match this query closely ("
+                    + ", ".join(f"`{n}`" for n in cand_names[:3])
+                    + "). Which document would you like me to answer from?"
+                ),
+                "candidates": cand_names,
+            }
+    if ambiguity is not None:
         retrieval["ambiguity_detected"] = ambiguity
         return _finalize_answerability_payload({
             "question": question,
@@ -4559,7 +4586,7 @@ def _answer_impl(question, owner_id="local", history=None, scope_mode="collectio
                 result["field_observations"] = obs
                 result["field_comparisons"] = comps
                 result["comparison_table"] = table["rows"]
-                result["comparison_markdown"] = table["markdown"]
+                result["comparison_markdown"] = table.get("markdown", "")
                 if completeness_entries is not None:
                     result["source_completeness"] = completeness_entries
             except Exception:
@@ -4657,7 +4684,7 @@ def _answer_impl(question, owner_id="local", history=None, scope_mode="collectio
                 sources=sources if is_compare_scope else None,
             )
             comp_table = table["rows"]
-            comp_markdown = table["markdown"]
+            comp_markdown = table.get("markdown", "")
         except Exception:
             logger.exception("Field observation extraction failed")
 

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowUp,
   LoaderCircle,
@@ -27,6 +27,16 @@ export default function Composer({
   onUploadClick,
 }) {
   const textareaRef = useRef(null)
+  const [docSearch, setDocSearch] = useState('')
+  const sortedFilteredDocs = useMemo(() => {
+    const sorted = [...indexedDocs].sort((a, b) => {
+      const ta = String(a.created_at || a.uploaded_at || '')
+      const tb = String(b.created_at || b.uploaded_at || '')
+      return tb.localeCompare(ta)
+    })
+    const q = docSearch.trim().toLowerCase()
+    return q ? sorted.filter(d => String(d.filename || '').toLowerCase().includes(q)) : sorted
+  }, [indexedDocs, docSearch])
 
   // Auto-resize textarea as user types
   useEffect(() => {
@@ -57,7 +67,6 @@ export default function Composer({
             value={scopeMode}
             onChange={e => setScopeMode(e.target.value)}
           >
-            <option value="auto">Automatic mode</option>
             <option value="general">General chat</option>
             <option value="selected">Selected document</option>
             <option value="compare">Multiple documents</option>
@@ -68,30 +77,28 @@ export default function Composer({
         {scopeMode === 'selected' && (
           <div className="control-group target-doc-group">
             <label className="control-label">TARGET DOCUMENT</label>
+            <input
+              type="search"
+              className="chat-select"
+              placeholder="Search documents..."
+              aria-label="Search target documents"
+              value={docSearch}
+              onChange={e => setDocSearch(e.target.value)}
+              style={{ marginBottom: 4 }}
+            />
             <select
               className="chat-select target-select"
               aria-label="Target document"
-              value={activeIds[0] || (indexedDocs[0]?.document_id || '')}
+              value={activeIds[0] || (sortedFilteredDocs[0]?.document_id || '')}
               onChange={e => onSelectDoc(e.target.value)}
             >
-              {indexedDocs.length === 0 && <option value="">No indexed documents</option>}
-              {indexedDocs.map(d => (
+              {sortedFilteredDocs.length === 0 && <option value="">No matching documents</option>}
+              {sortedFilteredDocs.map(d => (
                 <option key={d.document_id} value={d.document_id}>
                   {d.filename} ({d.chunk_count || 0} chunks)
                 </option>
               ))}
             </select>
-          </div>
-        )}
-
-        {scopeMode === 'auto' && (
-          <div className="collection-indicator">
-            <BookOpen size={13} />
-            <span>
-              {indexedDocs.length > 0
-                ? `Smart routing active (${indexedDocs.length} document${indexedDocs.length === 1 ? '' : 's'} available)`
-                : 'Smart routing active · General chat ready'}
-            </span>
           </div>
         )}
 

@@ -1297,10 +1297,12 @@ def ingest(path: str, content: bytes | None = None, owner_id: str = "local", pro
         if progress_callback:
             progress_callback("Extraction", 10, "Extracting document text")
         from app.ingestion.chunk_metadata import (
+            annotate_email_contact_header,
             classify_content_type,
             derive_section_heading,
             extract_table_metadata,
             parse_page_number,
+            prepend_chunk_context_header,
         )
         # Spool extracted blocks and chunks to disk; never retain the full corpus
         # or all chunk records in RAM.
@@ -1351,6 +1353,7 @@ def ingest(path: str, content: bytes | None = None, owner_id: str = "local", pro
                     sample_chars += len(sample)
                 block_chunks = chunk_text(block_text, settings.chunk_size, settings.chunk_overlap)
                 for chunk_ordinal, chunk in enumerate(block_chunks):
+                    chunk = annotate_email_contact_header(chunk)
                     chunk_hash = hashlib.sha256(chunk.encode("utf-8")).hexdigest()
                     evidence_id = hashlib.sha256(
                         f"{digest}|chunk|{block_id}|{chunk_ordinal}|{chunk_hash}".encode("utf-8")
@@ -1358,6 +1361,12 @@ def ingest(path: str, content: bytes | None = None, owner_id: str = "local", pro
                     chunk_heading = derive_section_heading(chunk, prior_heading=current_heading)
                     if chunk_heading:
                         current_heading = chunk_heading
+                    chunk = prepend_chunk_context_header(
+                        chunk,
+                        filename=filename,
+                        section_heading=chunk_heading or current_heading,
+                        location=location,
+                    )
                     chunk_section_id = _section_identifier(document_id, chunk_heading)
                     table_meta = extract_table_metadata(
                         chunk,

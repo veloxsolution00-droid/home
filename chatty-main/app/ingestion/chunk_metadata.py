@@ -35,6 +35,42 @@ _CODE_LINE_RE = re.compile(
 )
 
 
+_EMAIL_CHUNK_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+
+
+def annotate_email_contact_header(text: str) -> str:
+    """Prepend a 'Contact information' context header when a chunk contains an email address."""
+    raw = str(text or "").strip()
+    if not raw or not _EMAIL_CHUNK_RE.search(raw):
+        return raw
+    if re.search(r"\bcontact\s+information\b", raw, re.I):
+        return raw
+    return f"Contact information\n{raw}"
+
+
+def prepend_chunk_context_header(
+    text: str,
+    *,
+    filename: str | None = None,
+    section_heading: str | None = None,
+    location: str | None = None,
+) -> str:
+    """Prepend a compact [Document | Section | Location] header for retrieval context."""
+    raw = str(text or "").strip()
+    if not raw or raw.startswith("[Document:"):
+        return raw
+    parts = []
+    if filename:
+        parts.append(f"Document: {filename}")
+    if section_heading:
+        parts.append(f"Section: {section_heading}")
+    if location:
+        parts.append(str(location))
+    if not parts:
+        return raw
+    return f"[{' | '.join(parts)}]\n{raw}"
+
+
 def parse_page_number(source_location: str | None) -> int | None:
     m = _PAGE_NUM_RE.search(str(source_location or ""))
     return int(m.group(1)) if m else None
@@ -95,6 +131,8 @@ def extract_table_metadata(
     if not raw:
         return None
     lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    if lines and lines[0].startswith("[Document:") and lines[0].endswith("]"):
+        lines = lines[1:]
     if not lines:
         return None
 

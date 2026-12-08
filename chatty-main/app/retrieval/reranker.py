@@ -51,8 +51,16 @@ _BOILERPLATE_TOPIC = {
 _NUMBER = re.compile(r"(?<!\w)(?:₹|rs\.?\s*)?\d[\d,]*(?:\.\d+)?%?(?!\w)", re.I)
 
 
+_EMAIL_TOKEN_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+
+
 def _tokens(text):
-    return [t.lower() for t in re.findall(r"[\w-]+", text or "", flags=re.UNICODE)]
+    raw = text or ""
+    toks = [t.lower() for t in re.findall(r"[\w-]+", raw, flags=re.UNICODE)]
+    emails = [e.lower() for e in _EMAIL_TOKEN_RE.findall(raw)]
+    if emails:
+        toks.extend(emails)
+    return toks
 
 
 def _boilerplate(text):
@@ -227,6 +235,11 @@ def rerank(query: str, hits: list[dict], limit: int | None = None) -> list[dict]
             and re.search(r"\b(?:form(?:ed)?|found|founded|establish(?:ed)?|organize(?:d)?|undertook|purpose|improvement)\b", text, re.I)
         )
         semantic_signal = float(semantic) if semantic is not None else hybrid
+        meta = hit.get("metadata") or {}
+        title_str = f"{meta.get('filename') or ''} {meta.get('document_name') or ''} {meta.get('section_heading') or ''}"
+        q_set = {t for t in _tokens(query) if len(t) >= 3}
+        title_toks = {t for t in _tokens(title_str) if len(t) >= 3}
+        title_overlap = (len(q_set & title_toks) / max(1, len(q_set))) if (q_set and title_toks) else 0.0
         item = dict(hit)
         item.update({
             "query_term_coverage": round(coverage, 4),
@@ -237,7 +250,8 @@ def rerank(query: str, hits: list[dict], limit: int | None = None) -> list[dict]
             "rerank_score": (0.50 * hybrid + 0.22 * coverage
                              + 0.12 * semantic_signal + 0.10 * min(1.0, fusion * 60)
                              + 0.02 * phrase + 0.02 * number_match + 0.06 * answer_cue
-                             + 0.14 * list_answer_cue + 0.18 * group_answer_cue),
+                             + 0.14 * list_answer_cue + 0.18 * group_answer_cue
+                             + 0.08 * title_overlap),
         })
         # Penalize apparatus (front matter, editorial notes, back matter,
         # publisher pages) whenever the question is not itself about that
@@ -478,6 +492,20 @@ def rerank(query: str, hits: list[dict], limit: int | None = None) -> list[dict]
         tail = [item for item in ranked if id(item) not in kept_ids]
 
     _apply_bge(query, to_rerank)
+    # Chunk-to-document aggregation: boost chunks from documents with multiple strong hits
+    doc_scores: dict[str, list[float]] = {}
+    for item in to_rerank:
+        did = str((item.get("metadata") or {}).get("document_id") or "")
+        if did:
+            doc_scores.setdefault(did, []).append(float(item.get("rerank_score") or 0.0))
+    doc_support = {
+        did: sum(sorted(vals, reverse=True)[:2]) / min(2, len(vals))
+        for did, vals in doc_scores.items()
+    }
+    for item in to_rerank:
+        did = str((item.get("metadata") or {}).get("document_id") or "")
+        if did in doc_support:
+            item["rerank_score"] = 0.88 * float(item.get("rerank_score") or 0.0) + 0.12 * doc_support[did]
     weight = max(0.0, min(1.0, float(getattr(settings, "reranker_bge_weight", 0.7))))
     min_reranked = min((float(item.get("rerank_score") or 0.0) for item in to_rerank), default=0.0)
     for item in to_rerank:

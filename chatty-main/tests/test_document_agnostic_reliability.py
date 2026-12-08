@@ -328,3 +328,31 @@ def test_named_document_edition_comparison_preserves_both_editions():
     both = _named_documents_in_corpus("Compare AcmeCorp patents in 2024 and 2025.", docs)
     assert set(both) == {"d_2024", "d_2025"}
 
+
+def test_email_tokenization_whole_and_parts_and_contact_header():
+    from app.retrieval.reranker import _tokens
+    from app.retrieval.store import _fts_query
+    from app.ingestion.chunk_metadata import annotate_email_contact_header
+
+    toks = _tokens("Reach us at sales@example.com for details.")
+    assert "sales@example.com" in toks
+    assert "sales" in toks and "example" in toks and "com" in toks
+
+    fts_q = _fts_query({"sales@example.com"})
+    assert '"sales@example.com"' in fts_q
+    assert '"sales"' in fts_q and '"example"' in fts_q
+
+    headered = annotate_email_contact_header("Email: sales@example.com")
+    assert headered.startswith("Contact information\n")
+    assert annotate_email_contact_header("Contact information: sales@example.com").count("Contact information") == 1
+
+    from app.ingestion.chunk_metadata import prepend_chunk_context_header
+    ctx = prepend_chunk_context_header("Revenue was $10M.", filename="report.pdf", section_heading="Financials", location="Page 4")
+    assert ctx.startswith("[Document: report.pdf | Section: Financials | Page 4]\n")
+    assert prepend_chunk_context_header(ctx, filename="report.pdf") == ctx
+
+    from app.rag.chat import _refine_generated_draft
+    stripped = _refine_generated_draft("What is DAM?", "ANSWER: Database Activity Monitoring tracks queries [1].", [{"text": "Database Activity Monitoring tracks queries.", "metadata": {"document_id": "d1"}}])
+    assert not stripped.startswith("ANSWER:")
+    assert "Database Activity Monitoring" in stripped
+

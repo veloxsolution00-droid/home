@@ -346,6 +346,8 @@ def assess_evidence_sufficiency(question: str, hits: list[dict] | None) -> dict:
     required = _content_terms(question)
     evidence_stems = {_stem(token) for token in _SPLIT_TERMS.findall(lowered)}
     evidence_stems.update(matching_acronym_tokens(lowered))
+    if re.search(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", lowered):
+        evidence_stems.update({"email", "id"})
     covered = {term for term in required if term in evidence_stems}
     term_coverage = len(covered) / len(required) if required else None
 
@@ -363,6 +365,8 @@ def assess_evidence_sufficiency(question: str, hits: list[dict] | None) -> dict:
             doc_low = " ".join(doc_texts).casefold()
             doc_stems = {_stem(token) for token in _SPLIT_TERMS.findall(doc_low)}
             doc_stems.update(matching_acronym_tokens(doc_low))
+            if re.search(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", doc_low):
+                doc_stems.update({"email", "id"})
             max_doc_covered = max(max_doc_covered, len(required & doc_stems))
 
     anchors = _salient_anchors(question or "")

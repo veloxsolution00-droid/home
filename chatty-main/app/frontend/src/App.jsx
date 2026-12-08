@@ -36,7 +36,7 @@ export default function App() {
   const [notice, setNotice] = useState(null)
 
   // Scope & response modes
-  const [scopeMode, setScopeMode] = useState('auto')
+  const [scopeMode, setScopeMode] = useState('collection')
   const [responseMode, setResponseMode] = useState('normal')
   const [selectedIds, setSelectedIds] = useState([])
 
