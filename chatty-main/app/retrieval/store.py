@@ -629,7 +629,7 @@ def _fts_candidates(question, question_terms, weights, frequencies, owner_id, li
             previous = merged.get(chunk_id)
             if previous is None or _bm25_rank(hit) < _bm25_rank(previous):
                 merged[chunk_id] = hit
-    return list(merged.values())
+    return sorted(merged.values(), key=_bm25_rank)
 
 
 def _bm25_rank(hit):

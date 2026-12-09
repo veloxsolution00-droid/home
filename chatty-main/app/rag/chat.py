@@ -157,9 +157,19 @@ _ABSTENTION_MARKERS = (
     "insufficient evidence",
     # Additional inactive-evidence cues used by the structural classifier below.
     "does not answer",
+    "do not answer",
     "does not address",
+    "do not address",
     "does not mention",
+    "do not mention",
     "does not include",
+    "do not include",
+    "does not mandate",
+    "do not mandate",
+    "does not specify",
+    "do not specify",
+    "does not state",
+    "do not state",
     "not answerable",
     "cannot answer",
     "cannot be answered",
@@ -971,7 +981,7 @@ def _refine_generated_draft(question: str, text: str, hits: list[dict]) -> str:
     cleaned = re.sub(r"(?<!\[)\b(\d+)\s+\[\1\]", r"[\1]", cleaned)
     # Unwrap non-citation bracketed entity names (e.g. "[Foodhall Franchises Limited]")
     cleaned = re.sub(
-        r"\[(?!\d+(?:\s*,\s*\d+)*\])(?!DOC_\d+\])([A-Za-z][^\[\]\n]{3,80})\]",
+        r"\[(?!\d+(?:\s*,\s*\d+)*\])(?!DOC_\d+\])([A-Za-z0-9][^\[\]\n]{3,80})\]",
         r"\1",
         cleaned,
     )
@@ -3128,7 +3138,7 @@ def _answer_one_impl(question, indexed, owner_id, doc_types=None, response_mode=
             if did and did not in [d[0] for d in top_docs]:
                 top_docs.append((did, fn or did))
                 top_scores.append(float(h.get("rerank_score") or h.get("similarity") or 0.0))
-        if len(top_docs) >= 4 and (top_scores[0] - top_scores[3]) <= 0.04:
+        if len(top_docs) >= 4 and top_scores[0] >= float(settings.min_similarity) and (top_scores[0] - top_scores[3]) <= 0.04:
             cand_names = [fn for _, fn in top_docs[:4]]
             ambiguity = {
                 "ambiguity_type": "ambiguous_document_scope",

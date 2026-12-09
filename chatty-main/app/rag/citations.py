@@ -67,6 +67,7 @@ def _sentences(text: str) -> list[str]:
         return key
 
     masked = _BRACKET_SEGMENT.sub(stash, text)
+    masked = re.sub(r"\b[A-Za-z0-9_.-]+\.(?:pdf|docx?|txt|csv|xlsx?|md)\b", stash, masked, flags=re.I)
 
     def stash_url(match):
         value = match.group(0)
@@ -534,7 +535,14 @@ def validate_citation_references(
     filename_cites = re.findall(
         r"(?:\[|\()([^\]\()\n]+\.(?:pdf|docx?|txt|md|xlsx?|pptx?|csv|html?))(?:,|\]|\))",
         answer, flags=re.I)
-    unknown_labels = sorted({name.strip() for name in filename_cites if name.strip().lower() not in known})
+    unknown_labels = sorted({
+        name.strip() for name in filename_cites
+        if name.strip().lower() not in known
+        and not any(
+            re.search(rf"(?<![A-Za-z0-9_]){re.escape(k)}(?![A-Za-z0-9_])", name.strip().lower())
+            for k in known if len(k) >= 4
+        )
+    })
     # Bracketed text that is neither a numeric reference nor a known filename is
     # a phantom citation: small models sometimes copy editorial markers from the
     # source (for example "[editorial_note]") and present them as sources.

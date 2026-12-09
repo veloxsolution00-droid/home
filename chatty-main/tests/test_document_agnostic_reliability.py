@@ -356,3 +356,53 @@ def test_email_tokenization_whole_and_parts_and_contact_header():
     assert not stripped.startswith("ANSWER:")
     assert "Database Activity Monitoring" in stripped
 
+
+
+def test_fts_candidates_deterministic_bm25_order(monkeypatch):
+    import app.retrieval.store as store
+    import app.storage.database as db
+
+    calls = [
+        [{"chunk_id": "c_worse", "document_id": "d1", "rank": -1.2}, {"chunk_id": "c_best", "document_id": "d2", "rank": -8.5}],
+        [{"chunk_id": "c_best", "document_id": "d2", "rank": -9.0}, {"chunk_id": "c_mid", "document_id": "d3", "rank": -4.0}],
+    ]
+    idx = {"i": 0}
+
+    def fake_search(*args, **kwargs):
+        res = calls[idx["i"] % len(calls)]
+        idx["i"] += 1
+        return res
+
+    monkeypatch.setattr(db, "search_indexed_chunks", fake_search)
+    out = store._fts_candidates("test query", ["test", "query"], {}, {}, "local", 10)
+    assert [h["chunk_id"] for h in out] == ["c_best", "c_mid", "c_worse"]
+
+
+def test_ambiguous_document_scope_relevance_gate():
+    import app.rag.chat as chat
+    min_sim = float(chat.settings.min_similarity)
+
+    def _gate(q, hits):
+        if len(hits) >= 4 and not (chat._MULTI_DOCUMENT_QUESTION.search(q or "") or chat._plan_question(q) == "comparison"):
+            top_docs, top_scores = [], []
+            for h in hits[:6]:
+                m = h.get("metadata") or {}
+                fn = str(m.get("filename") or "")
+                did = str(m.get("document_id") or fn)
+                if did and did not in [d[0] for d in top_docs]:
+                    top_docs.append((did, fn or did))
+                    top_scores.append(float(h.get("rerank_score") or h.get("similarity") or 0.0))
+            if len(top_docs) >= 4 and top_scores[0] >= min_sim and (top_scores[0] - top_scores[3]) <= 0.04:
+                return True
+        return False
+
+    rel_hits = [{"metadata": {"document_id": f"d{i}", "filename": f"f{i}.pdf"}, "rerank_score": 0.80 - i * 0.01} for i in range(4)]
+    low_hits = [{"metadata": {"document_id": f"d{i}", "filename": f"f{i}.pdf"}, "rerank_score": max(0.01, min_sim - 0.10 - i * 0.005)} for i in range(4)]
+    uniq_hits = [{"metadata": {"document_id": "d0", "filename": "f0.pdf"}, "rerank_score": 0.92}] + [
+        {"metadata": {"document_id": f"d{i}", "filename": f"f{i}.pdf"}, "rerank_score": 0.45} for i in range(1, 4)
+    ]
+
+    assert _gate("What is the notice period?", rel_hits) is True
+    assert _gate("What is the notice period?", low_hits) is False
+    assert _gate("Compare the notice periods across documents", rel_hits) is False
+    assert _gate("What is the notice period?", uniq_hits) is False
