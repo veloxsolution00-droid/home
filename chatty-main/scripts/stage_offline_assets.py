@@ -2,6 +2,9 @@
 Downloads and stages:
   1. models/embeddings/bge-small-en-v1.5-int8 (model_quantized.onnx + tokenizer.json)
   2. models/reranker/bge-reranker-base-int8 (model_quantized.onnx + tokenizer.json)
+  3. models/nli/nli-deberta-v3-xsmall-int8 (model_quantized.onnx + tokenizer.json + config.json)
+     Claim-support verifier: checks that each cited answer sentence is entailed
+     by its cited passage. Optional; the app degrades gracefully without it.
 
 LLM generation runs via Ollama (`ollama pull qwen2.5:3b` locally or on the remote GPU host).
 """
@@ -19,6 +22,7 @@ EXPECTED_SHA256 = {
     "models/embeddings/bge-small-en-v1.5-int8/tokenizer.json": "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66",
     "models/reranker/bge-reranker-base-int8/model_quantized.onnx": "dd98f3e67837d23210a6b7550c08cced4f61845b940ac45be3565840a10f3244",
     "models/reranker/bge-reranker-base-int8/tokenizer.json": "48564c5c7d3fa64d85d95e65414a542385f88b0f128fd8d4163fd7a57f2be05c",
+    "models/nli/nli-deberta-v3-xsmall-int8/model_quantized.onnx": "3fac2500c45c75af42c7711de0d1b93d59577456100208be0dc1f9e8811946b6",
 }
 
 
@@ -32,6 +36,8 @@ def _sha256_file(path: Path) -> str:
 MODELS_DIR = REPO_ROOT / "models"
 RERANKER_DIR = MODELS_DIR / "reranker" / "bge-reranker-base-int8"
 EMBED_DIR = MODELS_DIR / "embeddings" / "bge-small-en-v1.5-int8"
+NLI_DIR = MODELS_DIR / "nli" / "nli-deberta-v3-xsmall-int8"
+NLI_REPO = "Xenova/nli-deberta-v3-xsmall"
 
 def report(msg):
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
@@ -72,6 +78,19 @@ def stage_reranker():
         shutil.copyfile(f, target_onnx)
         report(f"Staged {target_onnx} ({target_onnx.stat().st_size / (1024*1024):.2f} MB)")
 
+def stage_nli():
+    report("--- 3. Staging models/nli/nli-deberta-v3-xsmall-int8 ---")
+    NLI_DIR.mkdir(parents=True, exist_ok=True)
+    for remote, local in (("tokenizer.json", "tokenizer.json"), ("config.json", "config.json"),
+                          ("onnx/model_quantized.onnx", "model_quantized.onnx")):
+        target = NLI_DIR / local
+        if not target.exists() or target.stat().st_size == 0:
+            report(f"Downloading {remote} from {NLI_REPO}...")
+            f = hf_hub_download(repo_id=NLI_REPO, filename=remote)
+            shutil.copyfile(f, target)
+            report(f"Staged {target} ({target.stat().st_size / (1024*1024):.2f} MB)")
+
+
 def verify():
     report("=== VERIFICATION OF ALL STAGED OFFLINE ONNX ASSETS ===")
     checks = [
@@ -79,6 +98,9 @@ def verify():
         EMBED_DIR / "tokenizer.json",
         RERANKER_DIR / "model_quantized.onnx",
         RERANKER_DIR / "tokenizer.json",
+        NLI_DIR / "model_quantized.onnx",
+        NLI_DIR / "tokenizer.json",
+        NLI_DIR / "config.json",
     ]
     all_ok = True
     for c in checks:
@@ -101,6 +123,7 @@ if __name__ == "__main__":
     report(f"Staging offline ONNX assets into {REPO_ROOT}...")
     stage_embeddings()
     stage_reranker()
+    stage_nli()
     ok = verify()
     if ok:
         report("All offline ONNX assets verified. Ensure Ollama has `qwen2.5:3b` pulled locally or remotely.")

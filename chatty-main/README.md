@@ -15,6 +15,7 @@ Application Machine (Localhost / Opt-In LAN)        Ollama Inference Target (Loc
 |  - 4-Way Source Router + Semantic Probe   |       +------------------------------------------------+
 |  - BGE Small ONNX Embeddings (384-d)      |
 |  - BGE Base ONNX Cross-Encoder Reranker   |
+|  - DeBERTa-v3 ONNX NLI claim verifier     |
 |  - ChromaDB + SQLite WAL, FTS5 & 4d Cache |
 +-------------------------------------------+
 ```
@@ -22,6 +23,11 @@ Application Machine (Localhost / Opt-In LAN)        Ollama Inference Target (Loc
 * **Switchable Local <-> Remote Ollama:** Configure saved `OLLAMA_LOCAL_HOST` (`http://127.0.0.1:11434`) and `OLLAMA_REMOTE_HOST` (e.g. `http://192.168.0.199:11434`) and toggle via `OLLAMA_TARGET=local|remote`, `scripts/switch_ollama.py`, `run.py --ollama`, or `POST /admin/ollama-target`. When `REQUIRE_REMOTE_OLLAMA=true` (remote mode), loopback/local CPU fallbacks remain strictly blocked.
 * **Pure ONNX retrieval locally:** Embeddings (`bge-small-en-v1.5-int8`) and cross-encoder reranking (`bge-reranker-base-int8`) run locally via `onnxruntime` and `tokenizers` under `models/`. *(The unused legacy `qwen2.5-3b-instruct-q3_k_s.gguf` file was removed.)*
 * **Four-way source routing (`scope_mode="auto"` default):** Routes dynamically between `general_knowledge`, `single_document`, `multi_document`, and `mixed_document_and_general` using distinctive lexical overlap + Stage-2 BGE `semantic_relevance_probe`, while preserving explicit `general`, `selected`, `compare`, and `collection` scopes.
+* **Document-agnostic by design:** no rule depends on a subject area (finance, legal, HR, ...). Document types are recognised by layout only (prose, table/spreadsheet, question bank), acronyms are learned from the documents themselves (initials and inline definitions such as "Service Level Agreement (SLA)"), and document names are matched by what is distinctive in the uploaded library.
+* **Complex and multi-part questions:** independent parts ("What is X? Who is Y?") are answered one by one. Parts that depend on each other (comparison, total or average, if/then conditions, cause and effect, ranking, or a later part that refers back with "it/that/they") are retrieved per part, every part is guaranteed at least one passage, and one cited answer is written from the pooled evidence (`MAX_JOINT_QUESTION_PARTS`, default 4; longer requirement lists are answered part by part).
+* **Context that crosses page breaks:** when a chunk ends mid-sentence at the bottom of a page (or starts mid-sentence at the top), the continuation from the neighbouring page is attached as supporting context, so facts split across pages are not lost.
+* **Meaning-level claim check:** after citation and numeric validation, every cited sentence is scored against its cited passage by a local NLI model (`models/nli/nli-deberta-v3-xsmall-int8`, staged by `scripts/stage_offline_assets.py`). A sentence that the cited passage confidently contradicts is removed; if nothing verifiable is left, the answer is withheld. Sentences the model cannot confirm (paraphrase, arithmetic, synthesis) are kept and reported as `unverified` in `retrieval.claim_support`.
+* **Streaming progress (`POST /chat/stream`):** server-sent events report each stage (searching, passages found, writing, verifying) while the answer is prepared, then deliver the same JSON body as `/chat`. Draft text is never streamed: the answer is sent only after it has been verified.
 * **4-day cache lifecycle (`CACHE_TTL_SECONDS=345600`):** Expired SQLite `cache_entries` (> 4 days old) are purged automatically on query arrival (`memory_cleared: true`, `memory_notice: "The previous memory has been cleared."`) and displayed in the React UI (inline stream banner + toast notification) before storing the new query. Sidebar `chat_sessions` remain preserved.
 
 ---
@@ -74,6 +80,8 @@ Switch anytime between your own PC and the remote GPU host:
 When using a remote GPU host (`11434`), ensure Ollama listens on LAN and restrict port `11434` via host firewall exclusively to the application machine IP. Do **not** expose Ollama to the public internet.
 
 ### 3. Run the Application
+
+**One click (Windows):** double-click `Start_Chatbot.bat`. It makes sure Ollama is running, starts the app on this PC only and opens the browser. For a client presentation, follow `DEMO_GUIDE.md` with the sample files in `demo_documents/`. Back up the library with `scripts\backup_data.py` (stop the app first).
 ```powershell
 # Default startup (FastAPI + built React SPA at http://127.0.0.1:8000)
 .\.venv\Scripts\python.exe run.py
@@ -110,6 +118,11 @@ When using a remote GPU host (`11434`), ensure Ollama listens on LAN and restric
 
 # Full 22-case live corpus evaluation
 .\.venv\Scripts\python.exe tests\eval_live_corpus.py
+
+# Multi-domain end-to-end evaluation (builds a PDF/DOCX/XLSX/TXT corpus, starts an isolated
+# server with its own data folder, scores facts, tables, cross-page, joint/logical,
+# false-premise and unanswerable questions). Questions: scripts\universal_eval_questions.json
+.\.venv\Scripts\python.exe scripts\universal_eval.py
 
 # Offline retrieval evaluation against a labelled JSONL question set
 .\.venv\Scripts\python.exe scripts\evaluate_retrieval.py path\to\eval.jsonl

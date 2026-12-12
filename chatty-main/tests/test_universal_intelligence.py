@@ -25,14 +25,14 @@ def test_generic_doc_aliases_extract_arbitrary_entities_initialisms_and_codes():
     )
     assert "european central bank" in ecb["aliases"]
     assert "ECB" in ecb["upper_acronyms"]
-    assert "ecb annual report 2026" in ecb["aliases"]
+    assert "ecb 2026" in ecb["aliases"]
 
     corp = extract_document_aliases(
         "2026 Telemetry Handbook ANNUAL REPORT HYPERION ROBOTICS, INC. For the fiscal year ended December 31, 2026",
         "draft-export.pdf",
     )
     assert "hyperion robotics" in corp["aliases"]
-    assert "hyperion robotics 2026 annual report" in corp["aliases"]
+    assert "hyperion robotics 2026" in corp["aliases"]
 
     spec = extract_document_aliases(
         "Core Protocol Specification RFC-9110 Overview\nDepartment of Network Architecture (DNA)",
@@ -48,21 +48,22 @@ def test_adaptive_classifier_covers_research_technical_and_manual_documents():
         "Section 1 Introduction. Section 2 Related Work. Section 3 Experimental Setup and Ablation Results. "
         "Theorem 1 and Lemma 2 hold under bounded variance (Smith et al., arXiv, DOI: 10.1000/xyz). References."
     )
-    assert detect_document_type(paper, "paper.pdf")["type"] == "research_paper"
+    # Layout-only typing: subject matter never decides the type.
+    assert detect_document_type(paper, "paper.pdf")["type"] in {"generic", "prose"}
 
     tech = (
         "REST API Reference\nEndpoint: POST /v1/tokens\nAuthentication via Bearer HTTP header. "
         "JSON request payload schema and required configuration parameters with response code 200. "
         "SDK environment variables guide."
     )
-    assert detect_document_type(tech, "api.md")["type"] == "technical_documentation"
+    assert detect_document_type(tech, "api.md")["type"] in {"generic", "prose"}
 
     manual = (
         "Operator Handbook & User Guide\nPrerequisites: isolate power before maintenance.\n"
         "Installation Setup Procedure:\nStep 1: Verify voltage.\nStep 2: Run diagnostics.\n"
         "WARNING: High temperature surface. See Troubleshooting for error recovery."
     )
-    assert detect_document_type(manual, "guide.txt")["type"] == "manual"
+    assert detect_document_type(manual, "guide.txt")["type"] in {"generic", "prose"}
 
 
 def test_html_and_docx_preserve_headings_and_tables(tmp_path):
@@ -167,5 +168,6 @@ def test_historical_year_verification_and_generic_role_pin_boost():
 def test_query_variants_have_no_corpus_specific_branches():
     v1 = query_variants("What is SLA?")
     assert "SLA definition meaning" in v1
+    # No topic-specific synonym branches: variants only reuse the question's own words.
     v2 = query_variants("What club did organizations establish?")
-    assert any("association" in x for x in v2)
+    assert not any("association" in x for x in v2)

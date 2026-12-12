@@ -5,13 +5,13 @@ import os
 import re
 from typing import Iterable
 
+# Document-form and front-matter words that never identify one document on their own.
 _STOP_ALIASES = frozenset({
-    "document", "documents", "report", "reports", "annual report", "annual",
+    "document", "documents", "report", "reports", "file", "files",
     "final", "draft", "copy", "notes", "paper", "slides", "chapter",
-    "chapters", "novel", "book", "books", "volume", "english", "translation",
+    "chapters", "book", "books", "volume", "version",
     "edition", "sample", "extract", "excerpt", "table of contents", "contents",
-    "introduction", "foreword", "preface", "index", "appendix", "services",
-    "master data", "certificate", "agreement", "handbook", "statistics",
+    "introduction", "foreword", "preface", "index", "appendix", "summary",
 })
 
 # Only uppercase acronyms of 2-6 uppercase letters (avoid matching English pronouns like "who").
@@ -76,7 +76,7 @@ def extract_document_aliases(
             _add_alias(full_name)
         _add_acronym(acr)
 
-    # 3. Extract canonical fiscal / publication / edition years from front text and filename
+    # 3. Years mentioned in the filename and front text
     year_hits = re.findall(r"\b((?:1[5-9]|20)\d{2}(?:-\d{2,4})?)\b", f"{stem} {head[:2500]}")
     for y in year_hits:
         if y not in years:
@@ -86,18 +86,14 @@ def extract_document_aliases(
             if base_y not in years:
                 years.append(base_y)
 
-    fy_m = re.search(r"fiscal\s+year\s+ended\s+[A-Za-z]+\s+\d{1,2},\s*((?:19|20)\d{2})", head, re.I)
+    # Primary years: those in the filename, then those in the short title-like
+    # lines at the top of the document (structure only, no vocabulary).
     primary_years: list[str] = []
-    if fy_m:
-        primary_years.append(fy_m.group(1))
-    for ym in re.finditer(
-        r"(?:(?:annual\s+report|report|statistics|edition|handbook|manual|yearbook|review|survey)\s+((?:19|20)\d{2}(?:-\d{2})?)|((?:19|20)\d{2})\s+(?:annual\s+report|report|edition|handbook))",
-        head,
-        re.I,
-    ):
-        found_y = ym.group(1) or ym.group(2)
-        if found_y and found_y not in primary_years:
-            primary_years.append(found_y)
+    title_lines = [ln.strip() for ln in head[:1500].splitlines()[:12] if 0 < len(ln.strip()) <= 95]
+    for src in [stem] + title_lines:
+        for found_y in re.findall(r"\b((?:19|20)\d{2}(?:-\d{2,4})?)\b", src):
+            if found_y not in primary_years:
+                primary_years.append(found_y)
     if not primary_years and years:
         for y in years[:2]:
             if y not in primary_years:
@@ -105,11 +101,11 @@ def extract_document_aliases(
 
     # 4. Generic front-matter entity, title, copyright, and initialism extraction (zero corpus hardcoding)
     _connector_words = {"of", "and", "for", "in", "on", "the", "to", "at", "by"}
+    # Structural / front-matter words only.
     _generic_cap_stop = {
-        "Annual", "Report", "Board", "Directors", "Central", "Fiscal", "Year",
-        "Ended", "Table", "Contents", "Chapter", "Section", "Page", "Part",
-        "For", "The", "This", "All", "Rights", "Reserved", "United", "States",
-        "Form", "Consolidated",
+        "Report", "Year", "Table", "Contents", "Chapter", "Section", "Page", "Part",
+        "For", "The", "This", "All", "Rights", "Reserved", "Form", "Volume",
+        "Edition", "Introduction", "Summary", "Appendix", "Index",
     }
 
     # 4a. Corporate names (e.g. "ACME LABS, INC.", "Global Robotics Ltd.")
@@ -117,16 +113,19 @@ def extract_document_aliases(
         r"\b([A-Z][A-Za-z0-9&'.-]*(?:\s+[A-Z][A-Za-z0-9&'.-]*){0,5})\s*,?\s*\b(?:INC|CORP|CORPORATION|LTD|LIMITED|LLC|LLP|PLC|GMBH|CO)\b\.?",
         head[:2500],
     ):
-        raw_corp = corp_m.group(1).strip()
-        # Trim any preceding cover title ending at ANNUAL REPORT / FORM 10-K / REPORT
-        raw_corp = re.sub(r"^.*?\b(?:ANNUAL\s+REPORT|FORM\s+10-[KQ]|REPORT)\s+", "", raw_corp, flags=re.I).strip()
-        cname = _norm(raw_corp)
-        if cname and len(cname) >= 3:
-            _add_alias(cname)
-            for py in primary_years[:2]:
-                if re.search(r"\bannual\s+report\b", head, re.I):
-                    _add_alias(f"{cname} {py} annual report")
-                    _add_alias(f"{cname} annual report {py}")
+        # The run before the legal suffix may include cover-title words; register
+        # every trailing sub-run of two or more words ("pdf solutions",
+        # "report pdf solutions", ...). Non-distinctive ones are discarded at
+        # query time because they are shared by several documents.
+        corp_words = _norm(corp_m.group(1).strip()).split()
+        for start in range(len(corp_words)):
+            cname = " ".join(corp_words[start:])
+            if len(corp_words) - start < 2 and len(corp_words) > 1:
+                continue
+            if cname and len(cname) >= 3:
+                _add_alias(cname)
+                for py in primary_years[:2]:
+                    _add_alias(f"{cname} {py}")
 
     # 4b. Multi-word Title-Case organization/institution phrases -> full alias + natural initialism
     _org_span_re = re.compile(
@@ -156,11 +155,9 @@ def extract_document_aliases(
             init = "".join(w[0].upper() for w in sig_words if w and w[0].isalpha())
             if 2 <= len(init) <= 6:
                 _add_acronym(init)
-                if re.search(r"\bannual\s+report\b", head, re.I):
-                    _add_alias(f"{init.lower()} annual report")
-                    for py in primary_years[:2]:
-                        _add_alias(f"{init.lower()} annual report {py}")
-                        _add_alias(f"{pnorm} annual report {py}")
+                for py in primary_years[:2]:
+                    _add_alias(f"{init.lower()} {py}")
+                    _add_alias(f"{pnorm} {py}")
 
     # 4c. ALL-CAPS short acronyms / publication codes / copyright holders / authors on front cover
     for copy_m in re.finditer(r"©\s*([A-Z][A-Za-z0-9&'.\-\s]{3,70}?)(?:\s+(?:19|20)\d{2}|\s*$|\n)", head[:2000]):
@@ -173,7 +170,7 @@ def extract_document_aliases(
 
     for upper_m in _UPPER_ACRONYM_RE.finditer(head[:1200]):
         tok = upper_m.group(1)
-        if tok not in {"ANNUAL", "REPORT", "FORM", "CHAPTER", "TABLE", "SECTION", "GLOBAL", "LEGAL", "NOTES", "INDEX", "DRAFT", "FINAL"}:
+        if tok not in {"REPORT", "FORM", "CHAPTER", "TABLE", "SECTION", "NOTES", "INDEX", "DRAFT", "FINAL", "PART", "PAGE", "CONTENTS"}:
             _add_acronym(tok)
 
     # Document / specification / technical standard codes (e.g. SP-2016-6105, ISO-9001, RFC-9110, Form XY-10)
@@ -186,9 +183,8 @@ def extract_document_aliases(
         line = re.sub(r"\s+", " ", line)
         if not line or len(line) < 4 or len(line) > 95:
             continue
-        # Look for title segments preceding "©" or "Monitoring"/"For the fiscal year" or trailing year
-        seg = re.split(r"\s+(?:For the fiscal year|Monitoring|Published by|By\s+[A-Z])", line, maxsplit=1)[0].strip()
-        seg = re.sub(r"\s+ANNUAL\s+REPORT.*$", "", seg, flags=re.I).strip()
+        # Title segment before a byline / publisher credit.
+        seg = re.split(r"\s+(?:Published by|Prepared by|Edited by|By\s+[A-Z])", line, maxsplit=1)[0].strip()
         if 2 <= len(seg.split()) <= 8:
             _add_alias(seg)
             seg_no_year = re.sub(r"\b(?:1[89]|20)\d{2}(?:-\d{2,4})?\b", "", seg).strip()
@@ -205,7 +201,7 @@ def extract_document_aliases(
             _add_alias(by_m.group(1))
 
     return {
-        "aliases": aliases[:24],
+        "aliases": aliases[:40],
         "upper_acronyms": upper_acronyms[:10],
         "primary_years": primary_years[:4],
     }

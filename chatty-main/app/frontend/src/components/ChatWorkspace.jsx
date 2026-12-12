@@ -21,6 +21,7 @@ export default function ChatWorkspace({
   onSend,
   onStop,
   isSending,
+  progressLabel,
   canAsk,
   scopeMode,
   setScopeMode,
@@ -113,8 +114,8 @@ export default function ChatWorkspace({
                       <div className="thinking-pulse">
                         <span /><span /><span />
                       </div>
-                      <span className="thinking-label">
-                        Searching evidence &amp; verifying citations…
+                      <span className="thinking-label" aria-live="polite">
+                        {progressLabel ? `${progressLabel}…` : 'Searching evidence & verifying citations…'}
                       </span>
                       {/* Only one Stop button: in the chat thinking bubble itself */}
                       <button

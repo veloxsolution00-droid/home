@@ -13,58 +13,124 @@ _MULTI_DOCUMENT = re.compile(
     r"\b(compare|comparison|contrast|differences?|differ|versus|vs\.?|each|"
     r"respectively|both|across|which documents?|every)\b", re.I)
 
-ACRONYM_PHRASES: dict[str, tuple[str, ...]] = {
-    "ceo": ("chief executive officer",),
-    "cfo": ("chief financial officer",),
-    "cto": ("chief technology officer", "chief technical officer"),
-    "coo": ("chief operating officer",),
-    "cio": ("chief information officer",),
-    "evp": ("executive vice president",),
-    "svp": ("senior vice president",),
-    "vp": ("vice president",),
-    "eps": ("earnings per share",),
-    "ebitda": (
-        "earnings before interest, taxes, depreciation, and amortization",
-        "earnings before interest, taxes, depreciation and amortization",
-    ),
-    "yoy": ("year-over-year", "year over year"),
-    "qoq": ("quarter-over-quarter", "quarter over quarter"),
-    "gaap": ("generally accepted accounting principles",),
-    "sec": ("securities and exchange commission",),
-    "roi": ("return on investment",),
-    "roe": ("return on equity",),
-    "roa": ("return on assets",),
-    "dta": ("deferred tax asset", "deferred tax assets"),
-    "dtas": ("deferred tax asset", "deferred tax assets"),
-    "gdp": ("gross domestic product",),
-    "trl": ("technology readiness level", "technical readiness level"),
-    "uhc": ("universal health coverage",),
-    "cpi": ("consumer price index",),
-    "wpi": ("wholesale price index",),
-    "api": ("application programming interface",),
-    "sdk": ("software development kit",),
-    "sla": ("service level agreement",),
-    "kpi": ("key performance indicator", "key performance indicators"),
-}
-_ACRONYM_REGEXES: dict[str, tuple[re.Pattern[str], ...]] = {
-    acr: tuple(re.compile(rf"\b{re.escape(phrase)}\b", re.I) for phrase in phrases)
-    for acr, phrases in ACRONYM_PHRASES.items()
-}
+# Acronyms are resolved from the text itself, never from a hand-written table:
+#   * an inline definition such as "Gross Domestic Product (GDP)" or "GDP (Gross Domestic Product)";
+#   * a word run whose initials spell the acronym ("Chief Executive Officer" -> "ceo").
+# Small connector words may be skipped inside an expansion ("Bank of Somewhere" -> "bos").
+_ACRONYM_CONNECTORS = frozenset({"of", "and", "for", "the", "&", "to", "in", "on", "at", "by"})
+_ACRONYM_WORD_RE = re.compile(r"[A-Za-z][A-Za-z']*|&")
 _INLINE_DEFINED_ACRONYM_RE = re.compile(r"\b[A-Z][A-Za-z&'-]+(?:\s+(?:of|and|for|the|[A-Z][A-Za-z&'-]+)){1,6}\s*\(([A-Z]{2,8})\)")
+_REVERSE_DEFINED_ACRONYM_RE = re.compile(r"\b([A-Z]{2,8})\s*\(([A-Za-z][A-Za-z&' -]{4,80})\)")
+_TITLE_RUN_RE = re.compile(
+    r"\b[A-Z][a-z][A-Za-z']*(?:\s+(?:(?:of|and|for|the|&|to|in|on|at|by)\s+)?[A-Z][a-z][A-Za-z']*){1,5}\b"
+)
+_ACRONYM_TOKEN_RE = re.compile(r"\b([A-Z]{2,8})s?\b")
+
+
+def question_acronyms(text: str) -> set[str]:
+    """Lower-cased tokens written in ALL CAPS (2-8 letters) in `text`, e.g. "CEO", "KPIs"."""
+    return {m.group(1).lower() for m in _ACRONYM_TOKEN_RE.finditer(text or "")}
+
+
+def _initials(words: list[str]) -> str:
+    return "".join(w[0].lower() for w in words if w and w.lower() not in _ACRONYM_CONNECTORS)
+
+
+def acronym_expansions(acronym: str, text: str) -> list[str]:
+    """Phrases in `text` whose word initials spell `acronym` (case-insensitive).
+
+    Connector words are optional inside the phrase and every spelled word must
+    have at least three letters, so short function words cannot fake a match.
+    Two-letter acronyms only match Title-Case expansions.
+    """
+    acr = (acronym or "").lower()
+    if len(acr) > 3 and acr.endswith("s"):
+        acr = acr[:-1]
+    if not (2 <= len(acr) <= 8) or not acr.isalpha():
+        return []
+    words = _ACRONYM_WORD_RE.findall((text or "").replace("-", " "))
+    found: list[str] = []
+    seen: set[str] = set()
+    n = len(words)
+    for i in range(n):
+        first = words[i]
+        if first.lower() in _ACRONYM_CONNECTORS or len(first) < 3 or first[0].lower() != acr[0]:
+            continue
+        j, k = i, 0
+        while j < n and k < len(acr):
+            w = words[j]
+            if k > 0 and w.lower() in _ACRONYM_CONNECTORS:
+                j += 1
+                continue
+            if len(w) >= 3 and w[0].lower() == acr[k]:
+                k += 1
+                j += 1
+                continue
+            break
+        if k != len(acr):
+            continue
+        span = words[i:j]
+        if len(acr) == 2 and not all(w[0].isupper() for w in span if w.lower() not in _ACRONYM_CONNECTORS):
+            continue
+        phrase = " ".join(span)
+        if phrase.lower() not in seen:
+            seen.add(phrase.lower())
+            found.append(phrase)
+    return found
+
+
+def inline_acronym_definitions(text: str) -> dict[str, list[str]]:
+    """Acronym -> expansions defined inline in `text` ("Full Name (ABC)" or "ABC (Full Name)")."""
+    defs: dict[str, list[str]] = {}
+    normalized = re.sub(r"\s+", " ", text or "")
+
+    def _add(acr: str, phrase: str) -> None:
+        bucket = defs.setdefault(acr, [])
+        if phrase and phrase not in bucket:
+            bucket.append(phrase)
+
+    for m in _INLINE_DEFINED_ACRONYM_RE.finditer(normalized):
+        acr = m.group(1).lower()
+        words = normalized[m.start():m.end()].rsplit("(", 1)[0].split()
+        phrase = ""
+        for start in range(len(words)):
+            if _initials([w.replace("-", "") for w in words[start:]]) == acr:
+                phrase = " ".join(words[start:])
+                break
+        _add(acr, phrase)
+    for m in _REVERSE_DEFINED_ACRONYM_RE.finditer(normalized):
+        acr, phrase = m.group(1).lower(), m.group(2).strip()
+        if _initials(phrase.replace("-", " ").split()) == acr:
+            _add(acr, phrase)
+    return defs
+
+
+def acronym_supported(acronym: str, text: str) -> bool:
+    """True when `text` contains the acronym itself or a phrase that expands it."""
+    acr = (acronym or "").lower()
+    if not acr:
+        return False
+    if re.search(rf"(?<![a-z0-9]){re.escape(acr)}s?(?![a-z0-9])", (text or "").lower()):
+        return True
+    return bool(acronym_expansions(acr, text))
 
 
 def matching_acronym_tokens(text: str) -> set[str]:
-    """Return canonical and inline-defined acronyms (e.g. 'ceo', 'fda') supported by `text`."""
+    """Acronyms supported by `text`: inline definitions plus initials of Title-Case word runs.
+
+    Pass case-preserved text; Title-Case runs cannot be recognised in lower-cased text.
+    """
     normalized = re.sub(r"\s+", " ", text or "")
     if not normalized.strip():
         return set()
-    matched = {
-        acr
-        for acr, patterns in _ACRONYM_REGEXES.items()
-        if any(pat.search(normalized) for pat in patterns)
-    }
-    for m in _INLINE_DEFINED_ACRONYM_RE.finditer(normalized):
-        matched.add(m.group(1).lower())
+    matched = {acr for acr, phrases in inline_acronym_definitions(normalized).items() if phrases}
+    for m in _TITLE_RUN_RE.finditer(normalized):
+        # Every contiguous sub-run counts: "President and Chief Executive Officer"
+        # supports "ceo" as well as "pceo".
+        words = [w for w in m.group(0).split() if w.lower() not in _ACRONYM_CONNECTORS]
+        for i in range(len(words)):
+            for j in range(i + 2, min(len(words), i + 8) + 1):
+                matched.add(_initials(words[i:j]))
     return matched
 
 

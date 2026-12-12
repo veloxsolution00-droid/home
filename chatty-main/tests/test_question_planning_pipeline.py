@@ -29,10 +29,13 @@ def test_how_many_document_facts_stay_on_retrieval_path():
 def test_query_variants_expand_document_form_and_group_wording():
     from app.rag.planner import query_variants
 
-    record_variants = query_variants("What kinds of records make up the narrative?")
-    assert any("documents" in value and "accounts" in value for value in record_variants)
-    group_variants = query_variants("What club was founded to organize mutual aid?")
-    assert any("association" in value and "organization" in value for value in group_variants)
+    # Variants never inject topic-specific synonyms; they only reuse the question's words.
+    for question in ("What kinds of records make up the narrative?",
+                     "What club was founded to organize mutual aid?"):
+        q_words = set(question.lower().replace("?", "").split())
+        for value in query_variants(question)[1:]:
+            extra = set(value.lower().split()) - q_words - {"definition", "meaning"}
+            assert not extra, (question, value)
 
 
 def test_each_question_about_multiple_named_people_uses_comparison_guidance():

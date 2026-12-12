@@ -360,7 +360,7 @@ def test_multi_question_citations_are_remapped_to_combined_source_list(monkeypat
         return {"question": question, "status": "success", "answer": "Signer is Alex [1].", "abstained": False,
                 "sources": [{"rank": 1, "filename": "b.pdf", "source_location": "page 2", "supporting_text": "Signed by Alex"}]}
     monkeypatch.setattr(chat, "_answer_one", fake_answer_one)
-    result = chat.answer("What is the date? Who signed it?", owner_id="local")
+    result = chat.answer("What is the date? Who is the signer?", owner_id="local")
     assert len(result["sources"]) == 2
     assert "Date is 2025 [1]" in result["answer"]
     assert "Signer is Alex [2]" in result["answer"]

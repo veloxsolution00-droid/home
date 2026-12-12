@@ -312,7 +312,6 @@ def parse_numeric_value(
         and not (header_context or {}).get("currency")
         and not (header_context or {}).get("scale_multiplier")
         and not tail_raw
-        and not re.search(r"\b(?:revenue|income|sales|profit|cash|debt|cost|expense|budget|asset|usd|eur|inr|gbp)\b", context_text or "", re.I)
     ):
         mult_raw = ""
         tail_raw = "m"
@@ -380,54 +379,39 @@ def parse_numeric_value(
     }
 
 
-def classify_financial_metric(field_name: str, context: str = "") -> dict[str, Any]:
-    """Identify accounting basis (GAAP vs Non-GAAP) and canonical metric family."""
-    combined = f"{field_name or ''} {context or ''}".lower()
-    basis: str | None = None
-    if re.search(r"\bnon[-\s]?gaap\b", combined):
-        basis = "non_gaap"
-    elif re.search(r"\bgaap\b", combined):
-        basis = "gaap"
+_QUALIFIER_PREFIX_RE = re.compile(r"\b(non|pre|post|sub|semi|anti)[-\s]?([a-z]{3,})\b")
+_FIELD_NOISE_RE = re.compile(
+    r"\b(?:fy|q[1-4]|h[12]|(?:19|20)\d{2}(?:[-–]\d{2,4})?|thousands?|millions?|billions?|"
+    r"in|of|the|and|for|per|total|net|amount|value|values)\b|[^a-z0-9\s]"
+)
 
+
+def classify_metric(field_name: str, context: str = "") -> dict[str, Any]:
+    """Domain-agnostic metric identity for comparability checks.
+
+    ``metric_family`` is the label's content-word signature (periods, scale words
+    and punctuation removed), so "Total Widgets (2023)" and "widgets 2024" share a
+    family while "widgets" and "gadgets" do not. ``accounting_basis`` records an
+    explicit prefixed qualifier in the label ("non-recurring", "post-tax"), so a
+    qualified figure is never compared with the unqualified one as if equal.
+    No subject-matter vocabulary is involved.
+    """
     f_low = (field_name or "").lower()
-    family: str | None = None
-    if "diluted" in f_low and ("eps" in f_low or "earnings per share" in f_low):
-        family = "diluted_eps"
-    elif "basic" in f_low and ("eps" in f_low or "earnings per share" in f_low):
-        family = "basic_eps"
-    elif "eps" in f_low or "earnings per share" in f_low:
-        family = "eps"
-    elif "revenue" in f_low and any(w in f_low for w in ("adjustment", "deferred", "rebate", "discount", "allowance")):
-        family = "revenue_adjustment"
-    elif "revenue" in f_low and any(w in f_low for w in ("growth", "increase", "change", "yoy")):
-        family = "revenue_growth"
-    elif any(w in f_low for w in ("profit", "net income", "earnings")) and any(w in f_low for w in ("growth", "increase", "change", "margin", "profitability")):
-        family = "profitability"
-    elif "operating income" in f_low or "operating profit" in f_low or "ebit" in f_low:
-        family = "operating_income"
-    elif "net income" in f_low or "net profit" in f_low:
-        family = "net_income"
-    elif "gross margin" in f_low:
-        family = "gross_margin"
-    elif "operating margin" in f_low:
-        family = "operating_margin"
-    elif "revenue" in f_low or "sales" in f_low:
-        family = "revenue"
-
-    return {"accounting_basis": basis, "metric_family": family}
+    qualifiers = sorted({f"{p}_{s}" for p, s in _QUALIFIER_PREFIX_RE.findall(f_low)})
+    signature = " ".join(sorted({tok for tok in _FIELD_NOISE_RE.sub(" ", f_low).split() if len(tok) > 1}))
+    return {
+        "accounting_basis": ",".join(qualifiers) or None,
+        "metric_family": signature or None,
+    }
 
 
-def extract_report_publication_year(document_name: str = "", text: str = "") -> int | None:
-    """Infer primary annual-report publication year from filename or title/cover header."""
+def extract_document_year(document_name: str = "", text: str = "") -> int | None:
+    """The year a document is about/published in: first year in its name, else in its opening text."""
     for src in (document_name or "", (text or "")[:600]):
-        m = re.search(r"\b(?:annual\s*report|10-k|fy|form\s*10-k)[^0-9]{0,12}(20\d{2})\b", src, re.I)
+        m = re.search(r"(?<!\d)((?:19|20)\d{2})(?!\d)", src)
         if m:
             return int(m.group(1))
-        m2 = re.search(r"\b(20\d{2})\s*(?:annual\s*report|10-k)\b", src, re.I)
-        if m2:
-            return int(m2.group(1))
-    m_fn = re.search(r"(20\d{2})", document_name or "")
-    return int(m_fn.group(1)) if m_fn else None
+    return None
 
 
 def check_comparability(obs_a: dict[str, Any], obs_b: dict[str, Any]) -> dict[str, Any]:
@@ -441,16 +425,19 @@ def check_comparability(obs_a: dict[str, Any], obs_b: dict[str, Any]) -> dict[st
     if curr_a is not None and curr_b is not None and curr_a != curr_b:
         return {"comparable": False, "status": "currency_mismatch", "reason": "currency_mismatch"}
 
-    # 2. Metric family & GAAP vs Non-GAAP checks (FIX 4)
+    # 2. Qualifier and metric-identity checks (see classify_metric; label-derived, domain-agnostic)
     basis_a = obs_a.get("accounting_basis")
     basis_b = obs_b.get("accounting_basis")
-    if basis_a and basis_b and basis_a != basis_b:
-        return {"comparable": False, "status": "incomparable", "reason": "gaap_vs_non_gaap_mismatch"}
+    if (basis_a or basis_b) and basis_a != basis_b:
+        return {"comparable": False, "status": "incomparable", "reason": "qualifier_mismatch"}
 
     fam_a = obs_a.get("metric_family")
     fam_b = obs_b.get("metric_family")
-    if fam_a and fam_b and fam_a != fam_b:
-        return {"comparable": False, "status": "incomparable", "reason": f"metric_mismatch:{fam_a}_vs_{fam_b}"}
+    if fam_a and fam_b:
+        toks_a, toks_b = set(fam_a.split()), set(fam_b.split())
+        # One label may be a more specific form of the other ("widgets" vs "widgets sold").
+        if not (toks_a <= toks_b or toks_b <= toks_a):
+            return {"comparable": False, "status": "incomparable", "reason": f"metric_mismatch:{fam_a}_vs_{fam_b}"}
 
     # 3. Unit vs currency & unit vs unit checks (never conflate missing unit with unit_mismatch)
     # A currency-denominated monetary figure vs a percentage/per-share/count/physical metric is unit_mismatch
@@ -488,7 +475,7 @@ __all__ = [
     "period_year",
     "extract_header_unit_context",
     "parse_numeric_value",
-    "classify_financial_metric",
-    "extract_report_publication_year",
+    "classify_metric",
+    "extract_document_year",
     "check_comparability",
 ]

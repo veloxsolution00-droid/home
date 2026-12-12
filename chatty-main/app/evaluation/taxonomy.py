@@ -64,11 +64,11 @@ def infer_item_categories(item: dict[str, Any]) -> list[str]:
         _add("direct_lookup")
     if legacy == "citation_and_source_verification" or re.search(r"\b(?:quote|exact|page|cite)\b", q_low):
         _add("citation_and_source_verification")
-    if legacy == "numerical_and_date" or re.search(r"\b(?:how much|how many|revenue|margin|eps|total|cgst|sgst|price|tax|percentage|%)\b", q_low):
+    if legacy == "numerical_and_date" or re.search(r"\b(?:how much|how many|total|sum|average|amount|number of|count|rate|ratio|price|cost|percentage|percent|%)\b", q_low):
         _add("numerical_extraction")
-    if re.search(r"\b(?:total assets|total revenues|cash and cash equivalents|unit price|cgst|sgst|gross margin|table|specifications?)\b", q_low):
+    if re.search(r"\b(?:table|tables|row|rows|column|columns|specifications?|breakdown)\b", q_low):
         _add("table_extraction")
-    if legacy == "multi_part" or re.search(r"\b(?:list|name all|name the|what are the|certifications|spoken languages|office locations)\b", q_low):
+    if legacy == "multi_part" or re.search(r"\b(?:list|enumerate|name all|name the|what are the|which are the)\b", q_low):
         _add("list_extraction")
     if re.search(r"\b(?:compare|contrast|versus|vs\.?|difference between|differ)\b", q_low) or legacy == "ambiguous_and_contradictory":
         _add("comparison")

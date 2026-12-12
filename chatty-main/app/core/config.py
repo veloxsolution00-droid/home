@@ -399,12 +399,11 @@ class Settings(BaseSettings):
     # list completion rely on them.
     reranker_bge_weight: float = 0.7
 
-    # Cross-encoder token window. Index chunks are ~1200 characters (~300 tokens),
-    # so a 256-token window silently dropped the final ~15% of most chunks, which
-    # is where numeric tables and trailing executive/CFO lines often live. 384
-    # covers the full chunk; the query-focused window fallback below handles any
-    # chunk that still exceeds it.
-    reranker_max_length: int = 384
+    # Cross-encoder token window (bge-reranker-base supports 512). Measured with
+    # the model's tokenizer: a 1200-char prose chunk + header + question is ~300
+    # tokens, but a number-dense table chunk is ~480, so 384 silently truncated
+    # the last rows of table chunks. 512 covers every chunk the chunker emits.
+    reranker_max_length: int = 512
     # Characters of the query-focused window used only when a chunk is longer than
     # the cross-encoder window can represent. Bounds per-candidate rerank cost.
     reranker_window_chars: int = 1400
@@ -416,6 +415,21 @@ class Settings(BaseSettings):
     # behavior. Route-strong candidates are admitted first, then the deterministic
     # pool; displaced candidates remain in the result tail without cross-encoding.
     reranker_max_bge_pairs: int = 0
+
+    # Claim-support verification (offline ONNX NLI cross-encoder). Each cited
+    # answer sentence is checked against the passages it cites; a sentence that
+    # every cited passage confidently contradicts is removed. Missing model files
+    # disable the check without failing requests.
+    nli_enabled: bool = True
+    nli_model_path: str = "./models/nli/nli-deberta-v3-xsmall-int8"
+    nli_max_length: int = 512
+    nli_entailment_threshold: float = 0.5
+    nli_contradiction_threshold: float = 0.8
+    nli_max_sentences: int = 16
+    nli_premise_chars: int = 1200
+    # A "Why did X ...?" question whose assumption a passage contradicts at this
+    # confidence gets an explicit instruction to correct the false premise.
+    nli_premise_threshold: float = 0.9
 
     # --------------------------------------------------
     # DOCUMENT PROCESSING
@@ -435,6 +449,12 @@ class Settings(BaseSettings):
     # inference slot before failing with an actionable queue-timeout error.
     # This is separate from TIMEOUT, which only bounds the HTTP request itself.
     inference_queue_timeout_seconds: float = 30.0
+    # Background ingestion (embedding during upload) may wait this long for the
+    # shared model slot; interactive chat keeps the short limit above.
+    ingestion_queue_timeout_seconds: float = 600.0
+    # Make in-process ONNX embedding/reranking wait for the Ollama slot too.
+    # Only useful when Ollama runs on the same CPU and RAM is very tight.
+    onnx_shares_ollama_slot: bool = False
 
     tesseract_cmd: str = "tesseract"
     # Matches OCR_ENABLED in .env. Image-only pages are common in the supported
@@ -456,6 +476,11 @@ class Settings(BaseSettings):
 
     extraction_block_rows: int = 1000
     max_question_parts: int = 10
+    # Multi-part questions whose parts depend on each other (comparison, total,
+    # condition, back-reference) are answered together from pooled evidence when
+    # they have at most this many parts; longer requirement lists are answered
+    # part by part so each part keeps focused retrieval and a full prompt.
+    max_joint_question_parts: int = 4
 
     # LLM CONTEXT CONFIGURATION
 
@@ -593,6 +618,9 @@ class Settings(BaseSettings):
         if self.reranker_model_path:
             p = Path(self.reranker_model_path).expanduser()
             self.reranker_model_path = str(p if p.is_absolute() else (ROOT / p).resolve())
+        if self.nli_model_path:
+            p = Path(self.nli_model_path).expanduser()
+            self.nli_model_path = str(p if p.is_absolute() else (ROOT / p).resolve())
 
         # Cap worker threads safely to available CPUs; default 3 leaves 1 core for OS/UI on 4-core hosts
         cpu_cap = max(2, int(os.cpu_count() or 4))

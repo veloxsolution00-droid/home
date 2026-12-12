@@ -5,20 +5,21 @@ from app.ingestion.classify import detect_document_type
 from app.ingestion.extractor import _clean_cell, _looks_tabular, _table_blocks, iter_extract
 
 
-def test_detects_invoice_text():
-    text = ("Invoice No: 2041\nBill To: Acme Ltd\nSubtotal 100.00\n"
-            "VAT 20.00\nTotal Due 120.00\nDue Date: 2026-01-31")
-    result = detect_document_type(text, "invoice-2041.pdf")
-    assert result["type"] == "invoice"
-    assert result["confidence"] >= 0.7
+def test_classification_is_structural_not_topical():
+    # Short key/value documents of any subject get the same layout type:
+    # the classifier never looks for subject words such as "invoice" or "whereas".
+    invoice = ("Invoice No: 2041\nBill To: Acme Ltd\nSubtotal 100.00\n"
+               "VAT 20.00\nTotal Due 120.00\nDue Date: 2026-01-31")
+    lab = ("Sample No: 2041\nCollected By: Ward 3\nGlucose 100.00\n"
+           "Sodium 20.00\nPotassium 120.00\nReported: 2026-01-31")
+    assert detect_document_type(invoice, "invoice-2041.pdf")["type"] == detect_document_type(lab, "x.pdf")["type"]
+    assert detect_document_type(invoice, "invoice-2041.pdf")["type"] in {"generic", "spreadsheet"}
 
 
-def test_detects_legal_contract():
-    text = ("AGREEMENT\nWHEREAS the parties agree as follows.\n"
-            "1. Termination. Either party may terminate this agreement with 30 days notice.\n"
-            "Governing Law: England. Liability is limited.")
-    result = detect_document_type(text, "service-contract.pdf")
-    assert result["type"] == "legal"
+def test_contract_prose_is_prose():
+    text = ("This agreement is made between the parties and sets out the terms on which the services "
+            "will be supplied, including termination, notice and the governing law that applies. ") * 12
+    assert detect_document_type(text, "service-contract.pdf")["type"] == "prose"
 
 
 def test_detects_question_bank():

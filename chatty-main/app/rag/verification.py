@@ -63,11 +63,8 @@ _ANSWER_NAME_RE = re.compile(
     r"\b(?:[A-Z][A-Za-z'’.-]*)(?:\s+(?:[A-Z][A-Za-z'’.-]*)){1,3}\b"
 )
 _NAME_HONORIFICS = frozenset({"mr", "mrs", "ms", "miss", "dr", "prof", "shri", "sri", "sir"})
-_NON_PERSON_NAME_WORDS = frozenset({
-    "the", "a", "an", "governor", "president", "minister", "deputy", "vice",
-    "chief", "executive", "officer", "chair", "chairman", "chairperson", "director",
-    "reserve", "bank", "annual", "report", "fiscal", "financial", "company",
-})
+# Articles only; role and organisation words are taken from the question at runtime.
+_NON_PERSON_NAME_WORDS = frozenset({"the", "a", "an"})
 
 PROVENANCE_DOCUMENT = "document_supported"
 PROVENANCE_GENERAL = "general_knowledge"
@@ -262,7 +259,10 @@ def _answer_person_names(answer: str, question: str, role: str) -> list[str]:
         words = match.group().split()
         while words and words[0].casefold().rstrip(".") in _NAME_HONORIFICS:
             words.pop(0)
-        words = [word for word in words if word.casefold().rstrip(".") not in _NON_PERSON_NAME_WORDS]
+        # Words of the asked role and of the question itself ("Who is the
+        # <role> of <Organisation>?") are context, not part of the person's name.
+        context_words = _NON_PERSON_NAME_WORDS | set(role.split()) | set(re.findall(r"[a-z]+", question_low))
+        words = [word for word in words if word.casefold().rstrip(".") not in context_words]
         if not words:
             continue
         name = " ".join(words).strip(" .,'’-")

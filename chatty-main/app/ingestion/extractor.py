@@ -106,9 +106,21 @@ def _extract_pdf_page_table_rows(page, raw_text: str) -> str:
     if dot_table_rows < 3 and (wide_num_rows < 3 or dual_text_cols >= 3):
         return raw_text
 
+    flags = [
+        (len(fc) >= 2 and nc >= 2) or (dots >= 3 and len(fc) >= 2 and nc >= 1)
+        for fc, dots, nc, tc in parsed
+    ]
+    # A row of labels directly above table rows, split into the same number of
+    # cells, is the header: keep its column boundaries so values can be read
+    # against the right column ("Max head (m)" vs "Power (W)").
+    for i, (fc, dots, nc, tc) in enumerate(parsed):
+        if flags[i] or len(fc) < 2:
+            continue
+        below = next((j for j in range(i + 1, min(i + 3, len(parsed))) if parsed[j][0]), None)
+        if below is not None and flags[below] and len(parsed[below][0]) == len(fc):
+            flags[i] = True
     out_lines: list[str] = []
-    for fc, dots, nc, tc in parsed:
-        is_tbl = (len(fc) >= 2 and nc >= 2) or (dots >= 3 and len(fc) >= 2 and nc >= 1)
+    for (fc, dots, nc, tc), is_tbl in zip(parsed, flags):
         line = " | ".join(fc) if is_tbl else " ".join(fc)
         if line.strip():
             out_lines.append(line.strip())
@@ -130,8 +142,55 @@ def _clean_extracted_pdf_text(text: str, is_ocr: bool = False) -> str:
     if not _looks_tabular(value):
         value = re.sub(r"(?<=[A-Za-z,;])\n(?=[a-z(])", " ", value)
     value = re.sub(r"[ \t]+\n", "\n", value)
+    value = _pair_stacked_metrics(value)
     value = re.sub(r"\n{3,}", "\n\n", value)
     return value.strip()
+
+
+# A figure on a line of its own: "90%", "50+", "95%+", "24x7", "~1 kbps" is not one.
+_STACKED_METRIC_RE = re.compile(
+    r"^[~≈<>]?\s*(?:\d{1,4}(?:[.,]\d+)?\s*(?:%\+?|\+|[x×])|\d{1,2}\s*[x×]\s*\d{1,3}(?:\s*[x×]\s*\d{1,3})?)$")
+
+
+def _is_stacked_label(line: str) -> bool:
+    words = line.split()
+    return (0 < len(words) <= 10 and len(line) <= 90 and re.search(r"[A-Za-z]{3,}", line) is not None
+            and not _STACKED_METRIC_RE.match(line) and not line.rstrip().endswith((".", ":", ";")))
+
+
+def _pair_stacked_metrics(text: str) -> str:
+    """Re-attach infographic figures to their captions.
+
+    Stat tiles ("90%" above "Improved Security Visibility") are often extracted
+    as all the figures first and all the captions after, which loses which
+    figure belongs to which caption. When a run of 2-6 figure-only lines is
+    followed by exactly as many short caption lines, and the captions end the
+    block or are followed by ordinary prose, pair them in order. Anything less
+    clear-cut (a wrapped caption, a missing one) is left unchanged.
+    """
+    lines = text.split("\n")
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        j = i
+        while j < len(lines) and _STACKED_METRIC_RE.match(lines[j].strip()):
+            j += 1
+        count = j - i
+        if 2 <= count <= 6:
+            labels = [line.strip() for line in lines[j:j + count]]
+            after = lines[j + count].strip() if j + count < len(lines) else ""
+            if (len(labels) == count and all(_is_stacked_label(label) for label in labels)
+                    and (not after or len(after.split()) > 10)):
+                out.extend(f"{lines[i + k].strip()} {labels[k]}" for k in range(count))
+                i = j + count
+                continue
+        if count:
+            out.extend(lines[i:j])
+            i = j
+        else:
+            out.append(lines[i])
+            i += 1
+    return "\n".join(out)
 
 
 def _looks_tabular(text):

@@ -20,16 +20,17 @@ _LEADING_ATTRIBUTION = re.compile(
     re.I,
 )
 
-# An inline document-reference clause: "in the RBI Annual Report 2025-26",
-# "from the 2024 10-K", "named in the prospectus", ...
+# An inline document-reference clause: "in the 2024 report", "according to the
+# uploaded file", "as stated in the policy document". Only generic document-form
+# nouns are recognised; specific titles are matched against the corpus elsewhere.
 _DOCUMENT_CLAUSE = re.compile(
     r"\b(?:in|from|per|named\s+in|mentioned\s+in|stated\s+in|reported\s+in|"
     r"described\s+in|disclosed\s+in|as\s+per|according\s+to)\s+"
-    r"(?:the\s+|its\s+|their\s+)?"
+    r"(?:the\s+|its\s+|their\s+|this\s+|that\s+)?"
     r"[^,?.;]{0,90}?"
-    r"(?:reports?|filings?|10-[kq]|prospectus|documents?|polic(?:y|ies)|"
-    r"statements?|annual\s+reports?|financial\s+statements?|memorand(?:um|a)|"
-    r"acts?|guidelines?|papers?|prospects?|outlook|survey|review|accounts?)"
+    r"(?:reports?|documents?|files?|papers?|texts?|sources?|pdfs?|"
+    r"statements?|memorand(?:um|a)|guidelines?|polic(?:y|ies)|manuals?|"
+    r"handbooks?|books?|articles?|slides?|spreadsheets?|sheets?)"
     r"(?:\s+\d{4}(?:[-\u2013]\d{2,4})?)?",
     re.I,
 )

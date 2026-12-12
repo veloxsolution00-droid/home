@@ -191,8 +191,6 @@ def rerank(query: str, hits: list[dict], limit: int | None = None) -> list[dict]
         r"|\b(?:what|which)\b.{0,40}\b(?:are|include|consist|comprise)\b",
         query or "", re.I
     ) or re.search(r"\b(?:what|which)\b.{0,35}\b(?:kinds?|types?|forms?)\b", query or "", re.I))
-    asks_about_group = bool(re.search(
-        r"\b(?:club|alliance|group|society|association|organization)\b", query or "", re.I))
     query_numbers = set(_NUMBER.findall(query or ""))
     # Whether the question concerns apparatus is a property of the question, so
     # it is decided once here rather than from each candidate's coverage.
@@ -225,15 +223,11 @@ def rerank(query: str, hits: list[dict], limit: int | None = None) -> list[dict]
         # Exact requested figures/identifiers should be prominent when present.
         number_match = bool(query_numbers and query_numbers.intersection(_NUMBER.findall(text)))
         answer_cue = bool(re.search(
-            r"\b(is|are|was|were|has|had|amount|total|revenue|date|dated|signed|"
+            r"\b(is|are|was|were|has|had|amount|total|date|dated|signed|"
             r"appointed|located|requires|required|means|defined as|includes?|consists of|"
             r"comprises|refers to|within .{0,50} are)\b", text, re.I
         ))
         list_answer_cue = asks_for_items and bool(extract_answer_lists(text))
-        group_answer_cue = asks_about_group and bool(
-            re.search(r"\b(?:club|alliance|group|society|association|organization)\b", text, re.I)
-            and re.search(r"\b(?:form(?:ed)?|found|founded|establish(?:ed)?|organize(?:d)?|undertook|purpose|improvement)\b", text, re.I)
-        )
         semantic_signal = float(semantic) if semantic is not None else hybrid
         meta = hit.get("metadata") or {}
         title_str = f"{meta.get('filename') or ''} {meta.get('document_name') or ''} {meta.get('section_heading') or ''}"
@@ -246,11 +240,10 @@ def rerank(query: str, hits: list[dict], limit: int | None = None) -> list[dict]
             "exact_number_match": number_match,
             "answer_bearing_cue": answer_cue,
             "list_answer_cue": list_answer_cue,
-            "group_answer_cue": group_answer_cue,
             "rerank_score": (0.50 * hybrid + 0.22 * coverage
                              + 0.12 * semantic_signal + 0.10 * min(1.0, fusion * 60)
                              + 0.02 * phrase + 0.02 * number_match + 0.06 * answer_cue
-                             + 0.14 * list_answer_cue + 0.18 * group_answer_cue
+                             + 0.14 * list_answer_cue
                              + 0.08 * title_overlap),
         })
         # Penalize apparatus (front matter, editorial notes, back matter,
@@ -299,22 +292,6 @@ def rerank(query: str, hits: list[dict], limit: int | None = None) -> list[dict]
         if sec_heading and q_terms:
             if sec_terms and (sec_terms & q_terms):
                 factor *= 1.08
-            # Role/heading alignment (metadata filtering): when the question asks
-            # for a titled role and the chunk sits under that exact section
-            # heading, its lexical overlap is usually low ("GOVERNOR: Sanjay
-            # Malhotra") even though it is the precise answer. Promote it enough
-            # to enter the cross-encoder window.
-            role_roots = {
-                "governor", "chairman", "chairperson", "chair", "ceo", "cfo",
-                "cto", "coo", "president", "director", "deputy", "secretary",
-                "treasurer", "author", "editor", "publisher", "founder",
-                "auditor", "manager", "officer",
-            }
-            q_roots = {t.rstrip("s") for t in q_terms if len(t) > 2}
-            heading_roots = {t.rstrip("s") for t in sec_terms}
-            if q_roots & role_roots and heading_roots & role_roots:
-                factor *= 1.65
-                item["_pin_boost"] = max(float(item.get("_pin_boost") or 0.0), 0.32)
         if meta.get("content_type") == "table" and re.search(
             r"\b(?:table|tabulate|specifications?|specs?|columns?|rows?|matrix|schedule|capacity|figures?|metrics?|numbers?)\b",
             q_low,
@@ -329,18 +306,14 @@ def rerank(query: str, hits: list[dict], limit: int | None = None) -> list[dict]
                 factor *= 1.08
             elif t_years and target_y not in t_years:
                 factor *= 0.90
-        if re.search(r"\bnon[-\s]?gaap\b", q_low):
-            if re.search(r"\bnon[-\s]?gaap\b", text, re.I):
-                factor *= 1.12
-            elif re.search(r"\bgaap\b", text, re.I):
-                factor *= 0.86
-        elif re.search(r"\bgaap\b", q_low):
-            if re.search(r"\bgaap\b", text, re.I) and not re.search(r"\bnon[-\s]?gaap\b", text, re.I):
-                factor *= 1.10
-        if re.search(r"\bdiluted\b", q_low) and re.search(r"\bbasic\b", text, re.I) and not re.search(r"\bdiluted\b", text, re.I):
-            factor *= 0.88
-        elif re.search(r"\bbasic\b", q_low) and re.search(r"\bdiluted\b", text, re.I) and not re.search(r"\bbasic\b", text, re.I):
-            factor *= 0.88
+        # Qualifier alignment is generic: a hyphenated or negated qualifier the
+        # question uses ("non-recurring", "post-tax", "pre-2020") should be present
+        # in the passage; the bare, unqualified form alone is a weaker match.
+        for prefix, stem in re.findall(r"\b(non|pre|post|sub|semi|anti)[-\s]?([a-z]{3,})\b", q_low):
+            if re.search(rf"\b{prefix}[-\s]?{re.escape(stem)}\b", text, re.I):
+                factor *= 1.08
+            elif re.search(rf"\b{re.escape(stem)}\b", text, re.I):
+                factor *= 0.92
         if not about_ocr and re.search(r"visual\s+ocr$", loc, re.I):
             page_key = (
                 str(meta.get("document_id") or ""),
@@ -610,10 +583,10 @@ def _bge_pair_scores(query, ranked):
     """
     if str(getattr(settings, "reranker_backend", "sentence_transformers") or "sentence_transformers").strip().lower() == "onnx":
         from app.retrieval.onnx_reranker import score_pairs
-        from app.retrieval.ollama import inference_slot
+        from app.retrieval.ollama import onnx_slot
         texts = [hit.get("text", "") or "" for hit in ranked]
         model_dir = str(getattr(settings, "reranker_model_path", "") or "").strip()
-        with inference_slot("reranking"):
+        with onnx_slot("reranking"):
             return score_pairs(query, texts, model_dir=model_dir, batch_size=8)
     encoder = _load_bge()
     window_chars = max(400, int(getattr(settings, "reranker_window_chars", 1400) or 1400))

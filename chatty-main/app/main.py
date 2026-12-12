@@ -216,7 +216,7 @@ async def security_auth_and_rate_limit_middleware(request: Request, call_next):
     # Bounded sliding-window rate limiter on expensive chat/upload/admin endpoints
     limit_rpm = int(getattr(settings, "rate_limit_requests_per_minute", 120) or 0)
     if limit_rpm > 0 and (
-        norm_path == "/chat" or norm_path == "/documents/upload" or norm_path.startswith("/admin/")
+        norm_path in ("/chat", "/chat/stream") or norm_path == "/documents/upload" or norm_path.startswith("/admin/")
     ):
         client_ip = (request.client.host if request.client else "") or "local"
         now_ts = time.monotonic()
@@ -633,19 +633,76 @@ def delete_chat_session(session_id: str):
     deleted = db.delete_chat_session(session_id, owner_id=LOCAL_OWNER_ID)
     return {"status": "deleted" if deleted else "not_found", "session_id": session_id}
 
+def _persist_chat_session(req: "ChatRequest", result: dict) -> None:
+    """Append the question and its answer to the saved chat session, if one is open."""
+    if not req.session_id:
+        return
+    try:
+        from app.core.document_scope import build_scope_fingerprint
+        fingerprint = ""
+        if req.history:
+            for h in reversed(req.history):
+                if h.scope_fingerprint:
+                    fingerprint = h.scope_fingerprint
+                    break
+        if not fingerprint:
+            docs = db.list_documents(LOCAL_OWNER_ID)
+            versions = {d["document_id"]: str(d.get("content_hash") or d.get("updated_at") or "") for d in docs}
+            if req.scope_mode == "general":
+                target_ids = []
+            elif req.scope_mode in ("selected", "compare"):
+                target_ids = req.document_ids
+            else:
+                target_ids = [d["document_id"] for d in docs]
+            fingerprint = build_scope_fingerprint(req.scope_mode, target_ids, versions)
+
+        seed_history = [h.model_dump(exclude_none=True) for h in req.history] if req.history else []
+        new_messages = [
+            {
+                "role": "user",
+                "content": req.question,
+                "scope_fingerprint": fingerprint,
+            },
+            {
+                "role": "assistant",
+                "content": result.get("answer") or result.get("clarification_question") or "",
+                "status": result.get("status"),
+                "answerability": result.get("answerability"),
+                "clarification_question": result.get("clarification_question"),
+                "sources": result.get("sources", []),
+                "citations": result.get("citations", result.get("sources", [])),
+                "comparison_markdown": result.get("comparison_markdown"),
+                "claims": result.get("claims"),
+                "source_mode": result.get("source_mode"),
+                "document_only": result.get("document_only"),
+                "confidence": result.get("confidence"),
+                "response_mode": result.get("response_mode"),
+                "response_seconds": result.get("response_seconds"),
+                "memory_cleared": bool(result.get("memory_cleared")),
+                "memory_notice": result.get("memory_notice"),
+                "scope_fingerprint": fingerprint,
+            },
+        ]
+
+        db.append_chat_session_messages(
+            session_id=req.session_id,
+            new_messages=new_messages,
+            seed_history=seed_history,
+            owner_id=LOCAL_OWNER_ID,
+            scope_mode=req.scope_mode,
+            scope_fingerprint=fingerprint,
+            document_ids=req.document_ids,
+            last_message=req.question[:100],
+        )
+    except Exception:
+        logger.exception("Failed to persist chat session %s", req.session_id)
+
+
 @app.post("/chat")
 def chat(req: ChatRequest):
     started = time.perf_counter()
     try:
-        result = answer(
-            req.question,
-            owner_id=LOCAL_OWNER_ID,
-            history=[item.model_dump(exclude_none=True) for item in req.history],
-            scope_mode=req.scope_mode,
-            document_ids=req.document_ids,
-            response_mode=req.response_mode,
-            max_tokens=req.max_tokens,
-        )
+        result = _run_answer(req)
     except OllamaUnavailableError as exc:
         logger.warning("Chat inference unavailable: %s", exc)
         raise HTTPException(status_code=503, detail=str(exc)) from exc
@@ -654,65 +711,77 @@ def chat(req: ChatRequest):
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     result["response_seconds"] = round(time.perf_counter()-started, 3)
 
-    if req.session_id:
-        try:
-            from app.core.document_scope import build_scope_fingerprint
-            fingerprint = ""
-            if req.history:
-                for h in reversed(req.history):
-                    if h.scope_fingerprint:
-                        fingerprint = h.scope_fingerprint
-                        break
-            if not fingerprint:
-                docs = db.list_documents(LOCAL_OWNER_ID)
-                versions = {d["document_id"]: str(d.get("content_hash") or d.get("updated_at") or "") for d in docs}
-                if req.scope_mode == "general":
-                    target_ids = []
-                elif req.scope_mode in ("selected", "compare"):
-                    target_ids = req.document_ids
-                else:
-                    target_ids = [d["document_id"] for d in docs]
-                fingerprint = build_scope_fingerprint(req.scope_mode, target_ids, versions)
-
-            seed_history = [h.model_dump(exclude_none=True) for h in req.history] if req.history else []
-            new_messages = [
-                {
-                    "role": "user",
-                    "content": req.question,
-                    "scope_fingerprint": fingerprint,
-                },
-                {
-                    "role": "assistant",
-                    "content": result.get("answer") or result.get("clarification_question") or "",
-                    "status": result.get("status"),
-                    "answerability": result.get("answerability"),
-                    "clarification_question": result.get("clarification_question"),
-                    "sources": result.get("sources", []),
-                    "citations": result.get("citations", result.get("sources", [])),
-                    "comparison_markdown": result.get("comparison_markdown"),
-                    "claims": result.get("claims"),
-                    "source_mode": result.get("source_mode"),
-                    "document_only": result.get("document_only"),
-                    "confidence": result.get("confidence"),
-                    "response_mode": result.get("response_mode"),
-                    "response_seconds": result.get("response_seconds"),
-                    "memory_cleared": bool(result.get("memory_cleared")),
-                    "memory_notice": result.get("memory_notice"),
-                    "scope_fingerprint": fingerprint,
-                },
-            ]
-
-            db.append_chat_session_messages(
-                session_id=req.session_id,
-                new_messages=new_messages,
-                seed_history=seed_history,
-                owner_id=LOCAL_OWNER_ID,
-                scope_mode=req.scope_mode,
-                scope_fingerprint=fingerprint,
-                document_ids=req.document_ids,
-                last_message=req.question[:100],
-            )
-        except Exception:
-            logger.exception("Failed to persist chat session %s", req.session_id)
-
+    _persist_chat_session(req, result)
     return result
+
+
+def _run_answer(req: "ChatRequest") -> dict:
+    return answer(
+        req.question,
+        owner_id=LOCAL_OWNER_ID,
+        history=[item.model_dump(exclude_none=True) for item in req.history],
+        scope_mode=req.scope_mode,
+        document_ids=req.document_ids,
+        response_mode=req.response_mode,
+        max_tokens=req.max_tokens,
+    )
+
+
+def _sse(event: str, payload: Any) -> str:
+    import json as _json
+    data = _json.dumps(payload, ensure_ascii=False, default=str)
+    return f"event: {event}\ndata: {data}\n\n"
+
+
+@app.post("/chat/stream")
+async def chat_stream(req: ChatRequest):
+    """Server-sent events: live pipeline stages, then the verified answer.
+
+    Events: ``progress`` (stage name, message, elapsed seconds), then exactly one
+    ``result`` (the same JSON body ``/chat`` returns) or ``error``. Draft text is
+    never streamed: the answer is sent only after citation and claim checks.
+    """
+    import asyncio
+    import contextvars
+    import queue as _queue
+    from fastapi.responses import StreamingResponse
+    from app.rag.progress import progress_listener
+
+    events: "_queue.Queue[tuple[str, Any]]" = _queue.Queue()
+    started = time.perf_counter()
+
+    def worker() -> None:
+        try:
+            with progress_listener(lambda evt: events.put(("progress", evt))):
+                result = _run_answer(req)
+            result["response_seconds"] = round(time.perf_counter() - started, 3)
+            _persist_chat_session(req, result)
+            events.put(("result", result))
+        except OllamaUnavailableError as exc:
+            logger.warning("Chat inference unavailable: %s", exc)
+            events.put(("error", {"status_code": 503, "detail": str(exc)}))
+        except Exception as exc:
+            logger.exception("Streaming chat failed")
+            events.put(("error", {"status_code": 500, "detail": "The answer pipeline failed. See the server log."
+                                  if not isinstance(exc, RuntimeError) else str(exc)}))
+        finally:
+            events.put(("__end__", None))
+
+    ctx = contextvars.copy_context()
+    threading.Thread(target=ctx.run, args=(worker,), name="chat-stream", daemon=True).start()
+
+    async def gen():
+        yield _sse("progress", {"stage": "received", "message": "Question received", "elapsed_seconds": 0.0})
+        while True:
+            try:
+                kind, payload = await asyncio.to_thread(events.get, True, 15.0)
+            except _queue.Empty:
+                # Comment line keeps proxies and browsers from closing an idle stream.
+                yield ": keep-alive\n\n"
+                continue
+            if kind == "__end__":
+                break
+            yield _sse(kind, payload)
+
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})

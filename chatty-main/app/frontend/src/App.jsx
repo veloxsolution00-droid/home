@@ -326,19 +326,28 @@ export default function App() {
       }))
 
     try {
-      const result = await api.post(
-        '/chat',
-        {
-          question: q,
-          history,
-          session_id: targetSessionId,
-          scope_mode: scopeMode,
-          document_ids: activeIds,
-          response_mode: responseMode,
-        },
-        600000,
-        controller.signal
-      )
+      const chatBody = {
+        question: q,
+        history,
+        session_id: targetSessionId,
+        scope_mode: scopeMode,
+        document_ids: activeIds,
+        response_mode: responseMode,
+      }
+      const onProgress = (_name, evt) => {
+        if (!evt?.message) return
+        setInFlightMap(prev => (prev[targetSessionId]
+          ? { ...prev, [targetSessionId]: { ...prev[targetSessionId], stage: evt.message } }
+          : prev))
+      }
+      let result
+      try {
+        result = await api.stream('/chat/stream', chatBody, onProgress, 600000, controller.signal)
+      } catch (streamErr) {
+        // Older backends have no streaming route: fall back to the plain endpoint.
+        if (streamErr?.status !== 404 && streamErr?.status !== 405) throw streamErr
+        result = await api.post('/chat', chatBody, 600000, controller.signal)
+      }
 
       // 3. Append assistant response directly to targetSessionId
       const isAmbiguous = result.status === 'ambiguous' || result.answerability === 'ambiguous'
@@ -477,6 +486,7 @@ export default function App() {
                   onSend={ask}
                   onStop={stopQuery}
                   isSending={isCurrentSessionSending}
+                  progressLabel={inFlightMap[sessionId]?.stage}
                   canAsk={canAsk}
                   scopeMode={scopeMode}
                   setScopeMode={setScopeMode}

@@ -342,9 +342,12 @@ def test_unique_100_edge_cases_dta_filename_digits_surname_transition_ambiguity_
             "metadata": {"document_id": "d1", "filename": "FINAL Annual Report.pdf"},
         }
     ]
+    # The passage never repeats the company name; it inherits it from its
+    # document's ingestion-time identity (cover-page aliases), as in production.
     v_dta = assess_evidence_sufficiency(
         "How do both PDF Solutions 2024 Annual Report.pdf and FINAL Annual Report.pdf report PDF Solutions' December 31, 2024 DTA valuation allowance?",
         dta_hits,
+        document_identity={"d1": "FINAL Annual Report.pdf pdf solutions driving smart solutions 2025"},
     )
     assert v_dta["abstain"] is False, v_dta
 

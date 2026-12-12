@@ -71,3 +71,6 @@ venv/
 
 
 
+
+# Local document-library backups (scripts/backup_data.py)
+backups/

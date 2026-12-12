@@ -176,7 +176,7 @@ export default function ChatMessage({ message, theme = 'light' }) {
                           </div>
                           {s.supporting_text && (
                             <div className="evidence-snippet">
-                              <p>"{s.supporting_text.trim()}"</p>
+                              <p>"{s.supporting_text.replace(/^\s*\[Document:[^\]\n]*\]\s*/, '').trim()}"</p>
                             </div>
                           )}
                         </TiltCard>

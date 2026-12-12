@@ -14,6 +14,26 @@ _SCALE_HEADER_LINE = re.compile(
 _PIPE_HEADER_LINE = re.compile(r"^\s*(?:Columns:\s+.+|[^|\n]+\|[^|\n]+)$")
 
 
+_NUMERIC_CELL = re.compile(r"^[\s(]*[-+]?[$€£¥₹]?\s*\d[\d,.\s]*%?\)?\s*$")
+
+
+def _looks_like_header_row(line: str) -> bool:
+    """A pipe-delimited row is a header when it is mostly labels, not values.
+
+    Purely structural: header rows name their columns, data rows carry
+    numbers. A year-like label ("2024") is still a label when every other
+    non-empty cell is also short text or a year.
+    """
+    cells = [c.strip() for c in line.split("|") if c.strip()]
+    if len(cells) < 2:
+        return False
+    values = 0
+    for cell in cells:
+        if _NUMERIC_CELL.match(cell) and not re.fullmatch(r"(?:FY\s*)?(?:19|20)\d{2}(?:[-/]\d{2,4})?", cell, re.I):
+            values += 1
+    return values <= len(cells) // 3
+
+
 def _snap_tail(text: str, max_chars: int) -> str:
     """Return a clean word/sentence-aligned suffix overlap without slicing mid-word."""
     if not text or max_chars <= 0:
@@ -126,7 +146,7 @@ def chunk_text(text, chunk_size=1800, overlap=300):
             elif (
                 _PIPE_HEADER_LINE.match(ln)
                 and len(ln) <= 220
-                and re.search(r"\b(?:FY\s*)?20\d{2}\b|\b(?:Metric|Item|Description|Category|Quarter|Period)\b", ln, re.I)
+                and _looks_like_header_row(ln)
                 and not re.match(r"^Row\s+\d+:", ln)
             ):
                 active_table_cols = ln
@@ -210,7 +230,17 @@ def chunk_text(text, chunk_size=1800, overlap=300):
             if not (c.strip().isdigit() and len(c.strip()) <= 5)
         ] or coalesced
 
-    return [part for part in coalesced if part and len(part) <= chunk_size]
+    # Never drop text: anything that somehow exceeds the budget is split again
+    # rather than discarded, so no part of the document goes unindexed.
+    final: list[str] = []
+    for part in coalesced:
+        if not part:
+            continue
+        if len(part) <= chunk_size:
+            final.append(part)
+        else:
+            final.extend(p for p in _split_long_block(part, chunk_size, overlap=0) if p)
+    return final
 
 
 def digest(text):

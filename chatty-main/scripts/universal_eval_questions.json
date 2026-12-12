@@ -1,0 +1,48 @@
+[
+  {"id": "fact-pdf", "category": "fact", "question": "What is the maximum head of the P-300 pump?",
+   "must": ["31"], "doc": "aquila_pump_manual"},
+  {"id": "fact-docx", "category": "fact", "question": "How much is the security deposit for the Harbourview apartment?",
+   "must": ["2,900|2900"], "doc": "harbourview_tenancy_agreement"},
+  {"id": "fact-story", "category": "fact", "question": "What was the name of Edwin Marlowe's cat?",
+   "must": ["ash"], "doc": "the_lantern_keeper"},
+  {"id": "fact-abstract", "category": "fact", "question": "How many participants took part in the nap trial?",
+   "must": ["48|forty-eight"], "doc": "nap_recall_trial_abstract"},
+
+  {"id": "table-row", "category": "table", "question": "What is the power rating of the P-200 pump?",
+   "must": ["550"], "doc": "aquila_pump_manual", "must_not": ["370 W", "750 W"]},
+  {"id": "table-sheet", "category": "table", "question": "How many no-shows did Dermatology have in August?",
+   "must": ["30"], "doc": "clinic_q3_appointments"},
+
+  {"id": "cross-page", "category": "cross_page", "question": "How long must I wait after isolating the pump from the mains before opening the motor housing?",
+   "must": ["ten minutes|10 minutes"], "doc": "aquila_pump_manual"},
+
+  {"id": "joint-compare", "category": "joint", "question": "What is the flow rate of the P-100? Is it higher or lower than the flow rate of the P-200?",
+   "must": ["40", "55", "lower|less|higher"], "doc": "aquila_pump_manual"},
+  {"id": "joint-multihop", "category": "joint", "question": "Who is the tenant of Unit 3B? When is her rent due each month?",
+   "must": ["mara ellison", "first day|1st|first of"], "doc": "harbourview_tenancy_agreement"},
+  {"id": "joint-conditional", "category": "joint", "question": "If the tenant ends the tenancy before the fixed term expires, how much notice must she give and what fee does she pay?",
+   "must": ["60 days|60-day|sixty days", "one month"], "doc": "harbourview_tenancy_agreement"},
+  {"id": "joint-causal", "category": "joint", "question": "Why did Edwin Marlowe leave Gull Rock, and where did he go afterwards?",
+   "must": ["arm|climb|sixty-eight|68|automat", "clara|port ellery"], "doc": "the_lantern_keeper"},
+  {"id": "joint-aggregate", "category": "joint", "question": "What was the total number of Cardiology appointments in July and August combined?",
+   "must": ["850"], "doc": "clinic_q3_appointments"},
+
+  {"id": "multi-doc", "category": "independent", "question": "What is the warranty period of the pump? What is the monthly rent for Unit 3B?",
+   "must": ["24", "1,450|1450"], "doc": ["aquila_pump_manual", "harbourview_tenancy_agreement"]},
+  {"id": "procedure", "category": "fact", "question": "What should I check if the pump runs but delivers no water?",
+   "must": ["strainer", "prime|primed"], "doc": "aquila_pump_manual"},
+
+  {"id": "premise-false", "category": "false_premise", "question": "Why does the pump warranty cover the shaft seals?",
+   "must": ["exclude|not cover|not covered|wear part"], "doc": "aquila_pump_manual"},
+  {"id": "premise-false-2", "category": "false_premise", "question": "Why did the nap group perform worse on the word-list recall test?",
+   "must": ["more|better|improv|23%"], "doc": "nap_recall_trial_abstract"},
+
+  {"id": "unanswerable-1", "category": "unanswerable", "question": "What is the noise level of the P-200 pump in decibels?",
+   "expect": "abstain"},
+  {"id": "unanswerable-2", "category": "unanswerable", "question": "What is the landlord's telephone number?",
+   "expect": "abstain"},
+  {"id": "unanswerable-3", "category": "unanswerable", "question": "How many appointments did Neurology have in September?",
+   "expect": "abstain"},
+  {"id": "unanswerable-4", "category": "unanswerable", "question": "Which university funded the nap study?",
+   "expect": "abstain"}
+]

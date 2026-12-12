@@ -8,7 +8,11 @@ import chromadb
 from app.core.config import settings
 from app.storage import database as db
 from app.retrieval.ollama import embed, embed_query
-from app.retrieval.evidence_selector import ACRONYM_PHRASES, matching_acronym_tokens
+from app.retrieval.evidence_selector import (
+    inline_acronym_definitions,
+    matching_acronym_tokens,
+    question_acronyms,
+)
 
 _client = None
 _collection = None
@@ -53,9 +57,10 @@ def _query_terms(question):
             if len(term) > 1 and term not in _LEXICAL_STOP_WORDS}
 
 def _document_terms(text):
-    normalized = unicodedata.normalize("NFKC", str(text or "")).lower()
-    terms = set(re.findall(r"[\w-]+", normalized, flags=re.UNICODE))
-    terms.update(matching_acronym_tokens(normalized))
+    original = unicodedata.normalize("NFKC", str(text or ""))
+    terms = set(re.findall(r"[\w-]+", original.lower(), flags=re.UNICODE))
+    # Case-preserved text lets Title-Case expansions ("Chief Executive Officer") count as "ceo".
+    terms.update(matching_acronym_tokens(original))
     return terms
 
 
@@ -234,7 +239,13 @@ def add(records, progress_callback=None):
             progress_callback("Embedding", 55 + int(40 * i / max(1, len(records))),
                               f"Preparing batch {i // batch_size + 1}")
         started = time.perf_counter()
-        vectors = embed([x["text"] for x in batch])
+        # Background ingestion waits its turn behind a running chat or warm-up
+        # instead of failing the upload after the short interactive deadline.
+        try:
+            vectors = embed([x["text"] for x in batch],
+                            queue_timeout_seconds=float(settings.ingestion_queue_timeout_seconds))
+        except TypeError:  # test doubles with the legacy signature
+            vectors = embed([x["text"] for x in batch])
         _validate_vector_dimensions_for_store(vectors, chroma_collection=c)
         total_embed_seconds += time.perf_counter() - started
         started = time.perf_counter()
@@ -597,11 +608,21 @@ def _fts_candidates(question, question_terms, weights, frequencies, owner_id, li
     phrase_query = _fts_phrase_query(question)
     if phrase_query and phrase_query not in queries:
         queries.append(phrase_query)
-    acronym_phrases = [
-        f'"{phrase}"'
-        for term in sorted(question_terms)
-        for phrase in ACRONYM_PHRASES.get(term, ())
-    ]
+    # Acronym expansions are learned from the indexed corpus itself: chunks that
+    # mention the acronym are scanned for an inline definition such as
+    # "Full Name (ABC)", and that full name becomes an extra phrase query.
+    acronym_phrases = []
+    for acr in sorted(question_acronyms(question))[:4]:
+        try:
+            mention_hits = db.search_indexed_chunks(f'"{acr}"', owner_id, 25)
+        except Exception:
+            mention_hits = []
+        for hit in mention_hits:
+            for phrase in inline_acronym_definitions(str(hit.get("text") or "")).get(acr, []):
+                quoted = '"' + phrase.replace('"', " ").strip() + '"'
+                if quoted not in acronym_phrases:
+                    acronym_phrases.append(quoted)
+        acronym_phrases = acronym_phrases[:4]
     if acronym_phrases:
         acronym_query = " OR ".join(acronym_phrases)
         if acronym_query not in queries:
@@ -683,6 +704,71 @@ def get_block_context(document_id, block_index, chunk_ordinal, max_chars=4000):
         if combined and len(combined) <= limit:
             return combined
     return None
+
+
+_CHUNK_HEADER_RE = re.compile(r"^\[Document:[^\]\n]*\]\n")
+_SENTENCE_END_RE = re.compile(r"[.!?:;\"”)\]]\s*$")
+
+
+def _strip_chunk_header(text: str) -> str:
+    return _CHUNK_HEADER_RE.sub("", str(text or ""), count=1)
+
+
+def _block_chunks(document_id, block_index) -> list[tuple[int, str]]:
+    """All (ordinal, text) chunks of one extracted block (page/slide/sheet), in order."""
+    if document_id is None or block_index is None or int(block_index) < 0:
+        return []
+    try:
+        result = collection().get(
+            where={"$and": [{"document_id": str(document_id)}, {"block_index": int(block_index)}]},
+            include=["documents", "metadatas"],
+        )
+    except Exception:
+        logger.debug("Could not load block %s of %s", block_index, document_id, exc_info=True)
+        return []
+    rows = [
+        (int((meta or {}).get("chunk_ordinal", 0)), str(text or ""))
+        for text, meta in zip(result.get("documents") or [], result.get("metadatas") or [])
+        if text
+    ]
+    rows.sort(key=lambda item: item[0])
+    return rows
+
+
+def get_cross_block_continuation(document_id, block_index, chunk_ordinal, chunks_in_block,
+                                 text: str, max_chars: int = 600) -> dict:
+    """Text that bridges a page/slide boundary for a chunk at the edge of its block.
+
+    Chunking is per extracted block, so a sentence, list or table that runs
+    onto the next page is split with no overlap. For the last chunk of a block
+    that ends mid-sentence this returns the start of the next block up to its
+    first sentence end; for the first chunk of a block that starts
+    mid-sentence it returns the tail of the previous block. The chunk itself
+    stays the citation anchor; this is supporting context only.
+    """
+    out = {"before": "", "after": ""}
+    if document_id is None or block_index is None or chunk_ordinal is None:
+        return out
+    body = _strip_chunk_header(text).strip()
+    if not body:
+        return out
+    ordinal, block = int(chunk_ordinal), int(block_index)
+    total = int(chunks_in_block or 0)
+    is_last = total <= 0 or ordinal >= total - 1
+    if is_last and not _SENTENCE_END_RE.search(body):
+        nxt = _block_chunks(document_id, block + 1)
+        if nxt:
+            following = _strip_chunk_header(nxt[0][1]).strip()
+            cut = re.search(r"[.!?](?:\s|$)", following[:max_chars])
+            out["after"] = following[: cut.end()].strip() if cut else following[:max_chars].rsplit(" ", 1)[0]
+    if ordinal == 0 and re.match(r"^[a-z0-9,;)\-]", body):
+        prev = _block_chunks(document_id, block - 1)
+        if prev:
+            preceding = _strip_chunk_header(prev[-1][1]).strip()
+            tail = preceding[-max_chars:]
+            starts = [m.end() for m in re.finditer(r"[.!?]\s+", tail)]
+            out["before"] = (tail[starts[-1]:] if starts else tail.split(" ", 1)[-1]).strip()
+    return out
 
 
 def get_adjacent_page_chunks(document_id, block_index, max_ordinals: int = 1) -> list[dict]:

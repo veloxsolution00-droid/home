@@ -35,15 +35,16 @@ def test_realistic_contract_is_still_legal():
                 "5. Notice period: 60 days. Breach permits immediate termination."
                 ) * 8  # book-length so the narrative guard is active
     result = detect_document_type(contract, "service-contract.pdf")
-    assert result["type"] == "legal"
+    # Layout-only typing: numbered clauses of running text are prose/generic,
+    # never a vocabulary-derived "legal" label.
+    assert result["type"] in {"prose", "generic"}
 
 
 def test_invoice_classification_unchanged_by_narrative_guard():
     text = ("Invoice No: 2041\nBill To: Acme Ltd\nSubtotal 100.00\n"
             "VAT 20.00\nTotal Due 120.00\nDue Date: 2026-01-31")
     result = detect_document_type(text, "invoice-2041.pdf")
-    assert result["type"] == "invoice"
-    assert result["confidence"] >= 0.7
+    assert result["type"] in {"generic", "spreadsheet"}
 
 
 def test_question_bank_classification_unchanged():
@@ -150,14 +151,14 @@ def test_answer_bearing_statement_ranks_above_incidental_mention():
     assert ranked[0]["answer_bearing_cue"] is True
 
 
-def test_group_founder_question_prioritizes_the_passage_naming_the_created_group():
+def test_reranker_has_no_topic_specific_cues():
+    # Topic-specific boosts (e.g. a special case for "club"/"alliance" questions)
+    # were removed; ranking relies on generic lexical/semantic signals only.
     ranked = rerank("What club did Benjamin Franklin found in Philadelphia?", [
-        _chunk("Benjamin Franklin founded a hospital in Philadelphia.", page="Page 17", chunk_id="wrong"),
-        _chunk("The project was approved, and every member undertook to form his club, "
-               "which was called the Junto.", page="Page 61", chunk_id="junto"),
+        _chunk("Benjamin Franklin founded a hospital in Philadelphia.", page="Page 17", chunk_id="a"),
+        _chunk("Every member undertook to form his club, which was called the Junto.", page="Page 61", chunk_id="b"),
     ])
-    assert ranked[0]["id"] == "junto"
-    assert ranked[0]["group_answer_cue"] is True
+    assert all("group_answer_cue" not in hit for hit in ranked)
 
 
 def test_enumerated_evidence_is_prioritized_for_a_list_question():

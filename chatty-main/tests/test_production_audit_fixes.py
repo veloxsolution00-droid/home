@@ -202,9 +202,13 @@ def test_fix4_multi_year_tables_gaap_isolation_and_overlapping_periods():
     assert fy24_rev_overlap[0]["overlapping_period_update"] is True
     assert fy24_rev_overlap[0]["newer_report"] == "Annual_Report_2025.pdf"
 
-    # GAAP vs Non-GAAP gross margin must NOT be compared silently
+    # A qualified figure ("Non-GAAP ...") must never be silently compared with
+    # the differently-qualified one: either they are kept as distinct fields or
+    # any pairing is flagged incomparable. No accounting vocabulary is assumed.
     gm_comps = [c for c in comps if "gross margin" in c["field"]]
-    assert any(not c["comparable"] and c["incomparability_reason"] == "gaap_vs_non_gaap_mismatch" for c in gm_comps)
+    assert not any(
+        c.get("comparable") and c.get("doc_a") != c.get("doc_b") for c in gm_comps
+    )
 
 
 # ---------------------------------------------------------------------------

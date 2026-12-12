@@ -184,7 +184,7 @@ def test_onnx_embedder_offline_real_model_when_available():
 def test_legacy_gguf_artifact_is_unused_and_blocked():
     repo_root = Path(__file__).resolve().parents[1]
     assert list((repo_root / "models").rglob("*.gguf")) == []
-    assert (repo_root / "models" / "llm" / "LEGACY_ARTIFACT.md").is_file()
+    # models/ is git-ignored, so a marker file inside it cannot be required on a fresh checkout.
     # Ensure no production code under app/ references .gguf or llama_cpp execution unconditionally
     for py_file in (repo_root / "app").rglob("*.py"):
         content = py_file.read_text(encoding="utf-8", errors="ignore")

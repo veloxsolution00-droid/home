@@ -42,6 +42,11 @@ logger = logging.getLogger(__name__)
 
 # Keep inference requests bounded so one client doesn't flood the remote GPU queue.
 _MODEL_SLOT = BoundedSemaphore(value=max(1, int(settings.inference_concurrency)))
+# In-process ONNX embedding/reranking runs on models already loaded into this
+# process; it does not compete with the Ollama server for its memory, so by
+# default it has its own slot and an upload is not stuck behind a long
+# generation (for example the cold model load at startup).
+_ONNX_SLOT = BoundedSemaphore(value=1)
 _REMOTE_CHECK_HELP = (
     "Run `ollama ps` on the remote GPU machine to inspect PROCESSOR (GPU/CPU) allocation, "
     "VRAM usage, and active context length; verify CUDA/ROCm drivers if running on CPU."
@@ -136,16 +141,19 @@ def _validate_embedding_vectors(vectors, expected_count):
 
 
 @contextmanager
-def _model_slot(operation):
+def _model_slot(operation, timeout_seconds: float | None = None, slot=None):
     """Acquire the shared local-inference slot with a bounded queue wait.
 
     The HTTP timeout does not cover time spent waiting for this semaphore. A
     separate deadline prevents chat requests from appearing hung behind long
     embedding or generation work.
     """
-    timeout = max(0.0, float(getattr(settings, "inference_queue_timeout_seconds", 30.0)))
+    timeout = max(0.0, float(
+        timeout_seconds if timeout_seconds is not None
+        else getattr(settings, "inference_queue_timeout_seconds", 30.0)))
     wait_started = time.perf_counter()
-    acquired = _MODEL_SLOT.acquire(timeout=timeout)
+    semaphore = slot if slot is not None else _MODEL_SLOT
+    acquired = semaphore.acquire(timeout=timeout)
     wait_seconds = time.perf_counter() - wait_started
     if not acquired:
         logger.warning(
@@ -164,7 +172,7 @@ def _model_slot(operation):
     try:
         yield wait_seconds
     finally:
-        _MODEL_SLOT.release()
+        semaphore.release()
 
 
 def inference_slot(operation="inference"):
@@ -174,6 +182,16 @@ def inference_slot(operation="inference"):
     with Ollama generation/embedding and breach the host memory budget.
     """
     return _model_slot(operation)
+
+
+def onnx_slot(operation="onnx", timeout_seconds: float | None = None):
+    """Slot for in-process ONNX inference (embeddings, reranking).
+
+    Shares the Ollama slot only when ``onnx_shares_ollama_slot`` is set, for
+    hosts where Ollama runs on the same CPU/RAM and memory is the constraint.
+    """
+    shared = bool(getattr(settings, "onnx_shares_ollama_slot", False))
+    return _model_slot(operation, timeout_seconds, slot=None if shared else _ONNX_SLOT)
 
 
 def _model_names(base_url: str | None = None):
@@ -834,7 +852,7 @@ def _request_model(model, endpoint, payload, timeout):
         )
 
 
-def embed(texts):
+def embed(texts, queue_timeout_seconds: float | None = None):
     """Embed a batch in one Ollama request when supported, with legacy fallback.
 
     Ollama's /api/embed accepts an input list and avoids one HTTP/model call per
@@ -845,11 +863,11 @@ def embed(texts):
     if str(getattr(settings, "embedding_backend", "ollama") or "ollama").strip().lower() == "onnx":
         from app.retrieval.onnx_embedder import embed_texts
         model_dir = str(getattr(settings, "embedding_model_path", "") or "").strip()
-        with _model_slot("embedding"):
+        with onnx_slot("embedding", queue_timeout_seconds):
             vectors = embed_texts(texts, model_dir=model_dir, batch_size=int(settings.embedding_batch_size))
         return _validate_embedding_vectors(vectors, len(texts))
     base_url = _resolve_ollama_base_url()
-    with _model_slot("embedding"):
+    with _model_slot("embedding", queue_timeout_seconds):
         url = f"{base_url}/api/embed"
         request_started = time.perf_counter()
         try:

@@ -39,7 +39,13 @@ from __future__ import annotations
 import re
 
 from app.reasoning.conflict_resolver import inspect_conflicts
-from app.retrieval.evidence_selector import _ACRONYM_REGEXES, _MULTI_DOCUMENT, _terms, matching_acronym_tokens
+from app.retrieval.evidence_selector import (
+    _MULTI_DOCUMENT,
+    _terms,
+    acronym_supported,
+    matching_acronym_tokens,
+    question_acronyms,
+)
 
 # Deterministic thresholds. They are module constants rather than environment
 # flags so the behaviour is identical in every deployment and reproducible
@@ -147,7 +153,9 @@ def _salient_anchors(text: str) -> set[str]:
     for match in re.findall(r"\b[A-Z][A-Za-z'\u2019\-]{2,}(?:\s+[A-Z][A-Za-z'\u2019\-]{2,})*", scrubbed):
         for token in match.split():
             token = _normalise_token(token)
-            if token and token not in _GATE_STOP:
+            # A word capitalised only because it opens the question ("How",
+            # "Is", "Under") is grammar, not a name the evidence must contain.
+            if token and token not in _GATE_STOP and token not in _QUESTION_OPENERS:
                 anchors.add(token)
     for number in re.findall(r"(?<![A-Za-z_])\d[\d,\.]*", scrubbed_nums):
         anchors.add(number.rstrip(".").replace(",", ""))
@@ -161,13 +169,21 @@ def _contains(term: str, text: str) -> bool:
     return re.search(rf"(?<![a-z0-9]){re.escape(term)}(?![a-z0-9])", text) is not None
 
 
-def _present(anchor: str, text: str, numbers_only_text: str) -> bool:
+def _present(anchor: str, text: str, numbers_only_text: str, acronyms: frozenset[str] | set[str] = frozenset()) -> bool:
+    """Whether `anchor` occurs in the evidence.
+
+    Numbers match digit-exactly. A token the question wrote in ALL CAPS also
+    matches a phrase in the evidence whose initials spell it ("CEO" ->
+    "chief executive officer"); ordinary words never get that fallback, so a
+    name cannot be "found" by accident in the initials of unrelated words.
+    """
     if _NUMBER.fullmatch(anchor or ""):
         return re.search(rf"(?<!\d){re.escape(anchor)}(?!\d)", numbers_only_text) is not None
     if _contains(anchor, text):
         return True
-    patterns = _ACRONYM_REGEXES.get(anchor)
-    return bool(patterns and any(pat.search(text) for pat in patterns))
+    if anchor in acronyms:
+        return acronym_supported(anchor, text)
+    return False
 
 
 _MONTHS_DAYS = {
@@ -175,140 +191,128 @@ _MONTHS_DAYS = {
     "september", "october", "november", "december", "monday", "tuesday",
     "wednesday", "thursday", "friday", "saturday", "sunday",
 }
-_CORP_SUFFIX = r"(?:Inc|Corp|Corporation|Ltd|LLC|LLP|Plc|Co|Company|Group|Holdings)\.?"
+
+# Function words that are capitalised only because they start a question.
+# These are English grammar, not document or domain vocabulary.
+_QUESTION_OPENERS = frozenset({
+    "a", "an", "the", "how", "is", "are", "am", "can", "could", "do", "does",
+    "did", "has", "have", "had", "if", "in", "on", "for", "of", "and", "or",
+    "was", "were", "will", "would", "should", "may", "might", "based", "as",
+    "at", "by", "to", "i", "we", "you", "my", "our", "it", "its", "there",
+    "according", "per", "under", "after", "before", "during", "among",
+})
+
 _WHO_SUBJECT_RE = re.compile(
     r"^\s*who\s+(?:is|was|are|were)\s+(?:the\s+|an?\s+)?(?P<subject>.+?)(?:\?|$)",
     re.I,
 )
-_WHO_ROLE_WORDS = frozenset({
-    "ceo", "cfo", "cto", "coo", "cio", "cmo", "cvo", "president", "vice",
-    "director", "directors", "manager", "managers", "governor", "deputy",
-    "chairman", "chairperson", "chair", "founder", "cofounder", "officer",
-    "officers", "executive", "executives", "chief", "head", "lead", "leader",
-    "partner", "partners", "auditor", "auditors", "author", "authors",
-    "writer", "character", "protagonist", "narrator", "speaker", "person",
-    "people", "individual", "candidate", "applicant", "employee", "employees",
-    "engineer", "scientist", "adviser", "advisor", "counsel", "secretary",
-    "treasurer", "controller", "regulator", "member", "members", "board",
-    "committee", "company", "firm", "bank", "organization", "organisation",
-    "general", "principal", "senior", "managing", "independent", "former",
-    "current", "new", "acting", "charge", "in-charge",
-})
+_WORD_WITH_POS_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9&'’\-]*")
 
 
-_WHO_STOP_WORDS = frozenset({
-    "the", "and", "or", "is", "was", "are", "were", "be", "been", "being",
-    "of", "in", "on", "at", "for", "to", "by", "with", "as", "an", "a",
-})
+def _question_entity_spans(question: str) -> list[list[str]]:
+    """Proper-noun spans the question names, as lists of normalised tokens.
+
+    A span is a run of consecutive Capitalised or ALL-CAPS words. A word that is
+    capitalised only because it opens a sentence is ignored when it is a
+    question/function word. No subject-matter vocabulary is involved: whatever
+    the user capitalises is treated as something the evidence must contain.
+    """
+    text = question or ""
+    spans: list[list[str]] = []
+    current: list[str] = []
+    prev_end = 0
+    sentence_start = True
+    matches = list(_WORD_WITH_POS_RE.finditer(text))
+    for idx, m in enumerate(matches):
+        word = m.group(0)
+        gap = text[prev_end:m.start()]
+        if current and (any(ch in gap for ch in ".?!,;:()\"") or "\n" in gap):
+            spans.append(current)
+            current = []
+        if any(ch in gap for ch in ".?!\n"):
+            sentence_start = True
+        prev_end = m.end()
+        norm = _normalise_token(word).strip("-")
+        if re.fullmatch(r"[A-Z]{2,8}s", word):
+            norm = norm[:-1]  # plural acronym: "KPIs" -> "kpi"
+        capitalised = word[0].isupper()
+        # A sentence-initial capital is ambiguous ("Calculate ...", "Apple's ...").
+        # Count it as a name only when it is an acronym, a possessive, or the
+        # first word of a multi-word capitalised name ("John Smith ...").
+        is_opener = False
+        if sentence_start:
+            nxt = matches[idx + 1].group(0) if idx + 1 < len(matches) else ""
+            name_like = (
+                word.isupper() and len(word) >= 2
+                or re.match(r"['’]s\b", text[m.end():m.end() + 3] or "") is not None
+                or (nxt[:1].isupper() and not re.search(r"[.?!,;:]", text[m.end():matches[idx + 1].start()]))
+            )
+            is_opener = norm in _QUESTION_OPENERS or norm in _GATE_STOP or not name_like
+        sentence_start = False
+        if capitalised and not is_opener and norm and norm not in _GATE_STOP and norm not in _MONTHS_DAYS and not norm.isdigit():
+            current.append(norm)
+            continue
+        if current and norm in {"of", "and", "&", "the", "de", "van", "von", "da", "di", "la", "le"}:
+            # Connector inside a name ("Bank of X"): keep the span open but do not require it.
+            continue
+        if current:
+            spans.append(current)
+            current = []
+    if current:
+        spans.append(current)
+    return [span for span in spans if any(len(tok) > 1 for tok in span)]
 
 
-def _missing_asked_person_subject(question: str, lowered_evidence: str, digits_only: str) -> str | None:
-    """Detect out-of-corpus 'who is/was <subject>' queries regardless of casing."""
+def _missing_entity_spans(question: str, haystack: str, digits_only: str, acronyms: set[str]) -> list[str]:
+    """Named spans from the question that the evidence does not contain.
+
+    A single-word name must occur in the evidence. For a multi-word name both
+    its first and last word must occur, so a different person who only shares
+    a first name ("Sachin X" vs "Sachin Y") does not satisfy the question.
+    """
+    missing: list[str] = []
+    for span in _question_entity_spans(question):
+        tokens = [tok for tok in span if len(tok) > 1]
+        if not tokens:
+            continue
+        if len(tokens) == 1:
+            ok = _present(tokens[0], haystack, digits_only, acronyms)
+        else:
+            ok = (_present(tokens[0], haystack, digits_only, acronyms)
+                  and _present(tokens[-1], haystack, digits_only, acronyms))
+        if not ok:
+            missing.append(" ".join(span))
+    return list(dict.fromkeys(missing))
+
+
+def _missing_asked_person_subject(question: str, haystack: str, digits_only: str, acronyms: set[str]) -> str | None:
+    """'who is/was <subject>' where the subject (any casing) is absent from the evidence."""
     match = _WHO_SUBJECT_RE.match(question or "")
     if not match:
         return None
-    raw_subject = match.group("subject").strip()
     head_subject = re.split(
         r"(?:,|\s+(?:in|at|of|for|on|from|to|with|as|regarding|about|according|mentioned|listed|named)\b)",
-        raw_subject,
+        match.group("subject").strip(),
         maxsplit=1,
         flags=re.I,
     )[0].strip()
     tokens = []
-    for tok in re.findall(r"[A-Za-z0-9][A-Za-z0-9'\u2019\-]*", head_subject):
+    for tok in re.findall(r"[A-Za-z0-9][A-Za-z0-9'’\-]*", head_subject):
         norm = _normalise_token(tok).strip("-")
-        if not norm or len(norm) < 2:
+        if not norm or len(norm) < 2 or norm.isdigit():
             continue
-        if norm in _GATE_STOP or norm in _MONTHS_DAYS or norm in _WHO_ROLE_WORDS or norm in _WHO_STOP_WORDS:
-            continue
-        parts = [p for p in norm.split("-") if p and p != "in"]
-        if parts and all(p in _WHO_ROLE_WORDS for p in parts):
-            continue
-        if norm.isdigit():
+        if norm in _GATE_STOP or norm in _MONTHS_DAYS or norm in _QUESTION_OPENERS:
             continue
         tokens.append(norm)
     if not tokens:
         return None
     if len(tokens) >= 2:
-        # For a multi-word person name (e.g. "sachin tendulkar"), matching only the first name
-        # against another person ("Sachin Chaturvedi") must not satisfy the lookup.
-        if not (_present(tokens[0], lowered_evidence, digits_only) and _present(tokens[-1], lowered_evidence, digits_only)):
+        if not (_present(tokens[0], haystack, digits_only, acronyms) and _present(tokens[-1], haystack, digits_only, acronyms)):
             return " ".join(tokens)
         return None
-    if not any(_present(tok, lowered_evidence, digits_only) for tok in tokens):
-        return " ".join(tokens)
+    if not _present(tokens[0], haystack, digits_only, acronyms):
+        return tokens[0]
     return None
-
-
-_NON_ENTITY_PROPER_WORDS = frozenset({
-    "annual", "report", "table", "figure", "section", "chapter", "part", "exhibit",
-    "fiscal", "year", "quarter", "total", "net", "gross", "operating", "cash",
-    "flow", "balance", "sheet", "income", "statement", "statements", "revenue",
-    "revenues", "margin", "assets", "liabilities", "equity", "profit", "loss",
-    "data", "center", "world", "bank", "health", "statistics", "global",
-    "economic", "prospects", "autobiography", "novel", "book", "story", "act",
-    "title", "consolidated", "financial", "highlights", "notes", "item",
-})
-_ENTITY_METRIC_NOUNS = (
-    r"(?:revenue|revenues|profit|income|earnings|sales|margin|margins|assets|"
-    r"liabilities|debt|cash|stock|share|shares|price|salary|compensation|eps|"
-    r"ebitda|headcount|employees|ceo|cfo|cto|founder|headquarters|capital|"
-    r"population|gdp|guidance|backlog|valuation|market)"
-)
-
-
-def _missing_named_entities(
-    question: str,
-    lowered_evidence: str,
-    entity_haystack: str | None = None,
-    digits_only: str | None = None,
-) -> list[str]:
-    """Detect explicit company/organization/subject entities named in question that are absent."""
-    missing = []
-    haystack = entity_haystack if entity_haystack is not None else lowered_evidence
-    num_text = digits_only if digits_only is not None else lowered_evidence.replace(",", "")
-    skip = _GATE_STOP | _MONTHS_DAYS | _WHO_ROLE_WORDS | _NON_ENTITY_PROPER_WORDS
-
-    def _entity_tokens(phrase: str) -> list[str]:
-        return [
-            _normalise_token(tok).strip("-") for tok in phrase.split()
-            if _normalise_token(tok).strip("-") not in skip and len(_normalise_token(tok).strip("-")) > 1
-        ]
-
-    # 1. Explicit organization phrases such as 'Apple Inc.' or 'Acme Corp.'
-    for m in re.finditer(rf"\b([A-Z][A-Za-z0-9&'\-]+(?:\s+[A-Z][A-Za-z0-9&'\-]+)*)\s+{_CORP_SUFFIX}(?=\W|$)", question or ""):
-        core_tokens = [
-            _normalise_token(tok) for tok in m.group(1).split()
-            if _normalise_token(tok) not in (_GATE_STOP | _MONTHS_DAYS) and len(tok) > 1
-        ]
-        if core_tokens and not any(_present(tok, haystack, num_text) for tok in core_tokens):
-            missing.append(m.group(0).strip())
-
-    # 2. Possessive named entities such as "Microsoft's revenue" or "Elon Musk's salary"
-    for m in re.finditer(r"\b([A-Z][A-Za-z0-9&\-]+(?:\s+[A-Z][A-Za-z0-9&\-]+)*)(?:'s|\u2019s)\b", question or ""):
-        core_tokens = _entity_tokens(m.group(1))
-        if core_tokens and not any(_present(tok, haystack, num_text) for tok in core_tokens):
-            missing.append(m.group(1).strip())
-
-    # 3. Direct "<Entity> <metric>" or "According to <Entity>" proper-noun subjects
-    # Keep [A-Z] case-sensitive (no global re.I) so lowercase words like "what" or "who" never match.
-    for m in re.finditer(rf"\b([A-Z][A-Za-z0-9&\-]+(?:\s+[A-Z][A-Za-z0-9&\-]+){{0,2}})\s+(?i:{_ENTITY_METRIC_NOUNS})\b", question or ""):
-        core_tokens = _entity_tokens(m.group(1))
-        if not core_tokens:
-            continue
-        # Skip short uppercase domain acronyms (e.g. DTA/EPS/GDP) when plural or acronym-matched
-        if all(len(t) <= 4 and (_present(t, haystack, num_text) or _contains(f"{t}s", haystack)) for t in core_tokens):
-            continue
-        if not any(_present(tok, haystack, num_text) for tok in core_tokens):
-            missing.append(m.group(1).strip())
-
-    for m in re.finditer(r"\b(?i:according\s+to)\s+([A-Z][A-Za-z0-9&\-]+(?:\s+[A-Z][A-Za-z0-9&\-]+){0,3})", question or ""):
-        core_tokens = _entity_tokens(m.group(1))
-        if core_tokens and not any(_present(tok, haystack, num_text) for tok in core_tokens):
-            missing.append(m.group(1).strip())
-
-    # Deduplicate while preserving order
-    return list(dict.fromkeys(missing))
 
 
 def _verdict(state, best_similarity, term_coverage, anchor_coverage, conflicts, reasons) -> dict:
@@ -324,31 +328,62 @@ def _verdict(state, best_similarity, term_coverage, anchor_coverage, conflicts, 
     }
 
 
-def assess_evidence_sufficiency(question: str, hits: list[dict] | None) -> dict:
+def assess_evidence_sufficiency(
+    question: str,
+    hits: list[dict] | None,
+    document_identity: dict[str, str] | None = None,
+) -> dict:
     """Classify retrieved evidence into one deterministic sufficiency state.
 
     ``hits`` must be the passages actually selected for the answer; they are the
     same records the generator receives. The function performs no retrieval,
     indexing or model call, so it is cheap and exactly reproducible.
+
+    ``document_identity`` maps a document_id to text that identifies the whole
+    document (its title, cover-page names and filename, extracted at ingestion).
+    A passage inherits its document's identity: a table row from "Acme's annual
+    report" answers a question about Acme even when the row never repeats the name.
     """
-    hits = [hit for hit in (hits or []) if str(hit.get("text") or "").strip()]
+    # Judge the text the model will read: attached same-page context and
+    # page-break continuations count, not only the indexed chunk.
+    hits = [
+        {**hit, "text": str(hit.get("context_text") or hit.get("text") or "")}
+        for hit in (hits or []) if str(hit.get("context_text") or hit.get("text") or "").strip()
+    ]
     if not hits:
         return _verdict(IRRELEVANT, None, None, None, 0, ["no retrieved evidence"])
 
     evidence = " ".join(str(hit.get("text") or "") for hit in hits)
     lowered = evidence.casefold()
     digits_only = lowered.replace(",", "")
-    filenames_text = " ".join(str((hit.get("metadata") or {}).get("filename") or "") for hit in hits).casefold()
-    entity_haystack = f"{lowered} {filenames_text}".strip()
+    filenames_text = " ".join(str((hit.get("metadata") or {}).get("filename") or "") for hit in hits)
+    headings_text = " ".join(str((hit.get("metadata") or {}).get("section_heading") or "") for hit in hits)
+    identity_text = ""
+    if document_identity:
+        hit_doc_ids = {str((hit.get("metadata") or {}).get("document_id") or "") for hit in hits}
+        identity_text = " ".join(str(document_identity.get(did) or "") for did in sorted(hit_doc_ids) if did)
+    # File extensions are not words of a name ("report.pdf" must not supply "pdf").
+    filenames_text = re.sub(r"\.(?:pdf|docx?|txt|md|xlsx?|xlsm|pptx?|csv|html?|rtf|odt|ods|odp)\b", " ", filenames_text, flags=re.I)
+    entity_haystack = f"{lowered} {filenames_text.casefold()} {headings_text.casefold()} {identity_text.casefold()}".strip()
+    acronyms = question_acronyms(question or "")
 
     best_similarity = max((_as_float(hit.get("similarity")) for hit in hits), default=0.0)
 
+    def _stems_of(original_text: str) -> set[str]:
+        low = original_text.casefold()
+        stems = {_stem(token) for token in _SPLIT_TERMS.findall(low)}
+        # Case-preserved text so Title-Case expansions count for their acronym.
+        stems.update(matching_acronym_tokens(original_text))
+        stems.update(acr for acr in acronyms if acronym_supported(acr, original_text))
+        # An e-mail address in the evidence satisfies a question about an e-mail (structural, not lexical).
+        if re.search(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", original_text):
+            stems.update({"email", "mail", "id"})
+        return stems
+
     required = _content_terms(question)
-    evidence_stems = {_stem(token) for token in _SPLIT_TERMS.findall(lowered)}
-    evidence_stems.update(matching_acronym_tokens(lowered))
-    if re.search(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", lowered):
-        evidence_stems.update({"email", "id"})
+    evidence_stems = _stems_of(evidence)
     covered = {term for term in required if term in evidence_stems}
+    uncovered = sorted(required - covered)
     term_coverage = len(covered) / len(required) if required else None
 
     max_doc_covered = None
@@ -362,111 +397,50 @@ def assess_evidence_sufficiency(question: str, hits: list[dict] | None) -> dict:
         doc_count = len(by_doc)
         max_doc_covered = 0
         for doc_texts in by_doc.values():
-            doc_low = " ".join(doc_texts).casefold()
-            doc_stems = {_stem(token) for token in _SPLIT_TERMS.findall(doc_low)}
-            doc_stems.update(matching_acronym_tokens(doc_low))
-            if re.search(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", doc_low):
-                doc_stems.update({"email", "id"})
-            max_doc_covered = max(max_doc_covered, len(required & doc_stems))
+            max_doc_covered = max(max_doc_covered, len(required & _stems_of(" ".join(doc_texts))))
 
     anchors = _salient_anchors(question or "")
     anchor_coverage = None
+    missing_anchors: list[str] = []
     if anchors:
-        anchor_coverage = sum(1 for a in anchors if _present(a, lowered, digits_only)) / len(anchors)
+        missing_anchors = sorted(a for a in anchors if not _present(a, entity_haystack, digits_only, acronyms))
+        anchor_coverage = (len(anchors) - len(missing_anchors)) / len(anchors)
 
-    missing_orgs = _missing_named_entities(question or "", lowered, entity_haystack, digits_only)
-    missing_person = _missing_asked_person_subject(question or "", entity_haystack, digits_only)
-    if missing_person:
-        missing_orgs.append(missing_person)
-    # Distinct contact/identifier fields that must not be satisfied by partial substrings like 'mail' or 'number'
-    q_low = (question or "").casefold()
-    if re.search(r"\b(?:e-?mail|email\s+address)\b", q_low) and not re.search(r"\b(?:e-?mail)\b|@[a-z0-9.-]+\.[a-z]{2,}", lowered):
-        missing_orgs.append("email/contact")
-    if re.search(r"\bserial\s+number\b", q_low) and not _contains("serial", lowered):
-        missing_orgs.append("serial number")
-    if re.search(r"\bpassport\s+number\b", q_low) and not _contains("passport", lowered):
-        missing_orgs.append("passport number")
-    if re.search(r"\bdate\s+of\s+birth\b", q_low) and not any(_contains(tok, lowered) for tok in ("birth", "dob", "born")):
-        missing_orgs.append("date of birth")
-    if re.search(r"\b(?:expected\s+)?annual\s+salary\b", q_low) and not _contains("salary", lowered):
-        missing_orgs.append("annual salary")
-    # False employment/transition premise: "Why did X leave Y in YYYY to join Z as a <Title>?"
-    # When the named transition year or multi-word capitalized title is completely absent from
-    # hits containing Y and no matching leave/join evidence exists, fail closed before generation.
-    if not missing_orgs and re.search(r"\b(?:leave|left|resign(?:ed)?|depart(?:ed)?|join(?:ed)?)\b", q_low):
-        premise_years = re.findall(r"\b(?:19|20)\d{2}\b", question or "")
-        role_match = re.search(r"\bas\s+(?:an?\s+|the\s+)?([A-Z][A-Za-z0-9-]+(?:\s+[A-Z][A-Za-z0-9-]+){0,3})\b", question or "")
-        join_match = re.search(r"\bto\s+join\s+([A-Z][A-Za-z0-9&.\-]+(?:\s+[A-Z][A-Za-z0-9&.\-]+){0,2})\b", question or "")
-        # Extract subject/origin entity phrases (person or former employer) before "to join"
-        # so chunks from unrelated documents containing the premise year cannot mask an absence.
-        pre_join_text = re.split(r"\bto\s+join\b", question or "", maxsplit=1, flags=re.I)[0]
-        raw_phrases = re.findall(r"\b[A-Z][A-Za-z0-9&.\-]{1,}(?:\s+[A-Z][A-Za-z0-9&.\-]{1,})+\b", pre_join_text)
-        origin_single = re.findall(
-            r"\b(?:leave|left|resign(?:ed)?\s+from|depart(?:ed)?(?:\s+from)?)\s+([A-Z][A-Za-z0-9&.\-]{2,})\b",
-            pre_join_text,
-        )
-        subject_phrases = [p.casefold() for p in (raw_phrases + origin_single) if p.strip()]
-        subject_tokens = {
-            tok for phrase in subject_phrases for tok in re.findall(r"[a-z0-9&.\-]{3,}", phrase)
-            if tok not in (_GATE_STOP | _MONTHS_DAYS | {"leave", "left", "resign", "resigned", "depart", "departed", "join", "joined"})
-        }
+    # Named things the question asks about (whatever the user capitalised, or the
+    # subject of "who is ...") must exist in the evidence. No vocabulary list is used.
+    missing_entities = _missing_entity_spans(question or "", entity_haystack, digits_only, acronyms)
+    missing_person = _missing_asked_person_subject(question or "", entity_haystack, digits_only, acronyms)
+    if missing_person and missing_person not in missing_entities:
+        missing_entities.append(missing_person)
 
-        def _hit_doc_key(hit: dict) -> str | None:
-            meta = hit.get("metadata") or {}
-            doc_id = str(meta.get("document_id") or "").strip()
-            if doc_id:
-                return doc_id
-            fn = str(meta.get("filename") or "").strip().casefold()
-            return fn or None
+    # A missing name is decisive unless the evidence is otherwise a strong, broad
+    # match: then it is more likely a naming variant ("Statement of Financial
+    # Position" for "Balance Sheet"), so qualify the answer instead of refusing.
+    strong_match = (term_coverage is not None and term_coverage >= 0.5 and best_similarity >= 0.75)
 
-        def _matches_subject_entity(hit_text_low: str) -> bool:
-            if any(_contains(phrase, hit_text_low) for phrase in subject_phrases):
-                return True
-            if not subject_tokens:
-                return False
-            matched_cnt = sum(1 for tok in subject_tokens if _contains(tok, hit_text_low))
-            return matched_cnt >= min(2, len(subject_tokens))
+    # A multi-part question ("What is X and what is Y?") where some part is fully
+    # covered should be answered for that part, with the missing part named,
+    # rather than refused as a whole.
+    def _part_satisfied(part: str) -> bool:
+        part_terms = _content_terms(part)
+        if not part_terms or any(term not in evidence_stems for term in part_terms):
+            return False
+        return not _missing_entity_spans(part, entity_haystack, digits_only, acronyms)
 
-        matched_hits = [
-            h for h in hits
-            if _matches_subject_entity(str(h.get("text") or "").casefold())
-        ]
-        matched_doc_keys = {k for k in (_hit_doc_key(h) for h in matched_hits) if k}
-        if matched_doc_keys:
-            entity_hits = [
-                str(h.get("text") or "").casefold()
-                for h in hits
-                if _hit_doc_key(h) in matched_doc_keys
-            ]
-        elif matched_hits:
-            entity_hits = [str(h.get("text") or "").casefold() for h in matched_hits]
-        else:
-            entity_hits = [str(h.get("text") or "").casefold() for h in hits[:2]]
-
-        scoped_text = " ".join(entity_hits) if entity_hits else lowered
-        absent_year = any(not _contains(yr, scoped_text) for yr in premise_years)
-        absent_role = bool(role_match and not _contains(role_match.group(1).casefold(), scoped_text))
-        absent_join = bool(join_match and not _contains(f"join {join_match.group(1).casefold()}", scoped_text))
-        absent_action = not re.search(r"\b(?:leave|left|resign(?:ed|ing)?|depart(?:ed|ing)?)\b", scoped_text)
-        if (absent_year or absent_action) and (absent_role or absent_join):
-            missing_orgs.append("unverified transition premise")
-
-    strict_missing_orgs = [
-        org for org in missing_orgs
-        if not (
-            re.search(r"\b(?:Company|Co|Group)\.?\s*$", org)
-            and term_coverage is not None
-            and term_coverage >= 0.30
-            and best_similarity >= 0.45
-        )
+    question_parts = [
+        p for p in re.split(r"\b(?:and|also|as well as|plus)\b|[,;?]", question or "", flags=re.I)
+        if _content_terms(p)
     ]
-    partial_missing_orgs = [org for org in missing_orgs if org not in strict_missing_orgs]
+    if missing_entities and len(question_parts) > 1 and any(_part_satisfied(p) for p in question_parts):
+        strong_match = True
+    strict_missing = [] if strong_match else list(missing_entities)
+    soft_missing = missing_entities if strong_match else []
     conflicts = len(inspect_conflicts(hits).get("potential_conflicts") or [])
 
     reasons: list[str] = []
-    if strict_missing_orgs:
+    if strict_missing:
         state = INSUFFICIENT
-        reasons.append(f"named organization or subject entity not present in retrieved evidence: {', '.join(strict_missing_orgs)}")
+        reasons.append(f"named subject not present in retrieved evidence: {', '.join(strict_missing)}")
     elif best_similarity < _RELEVANCE_FLOOR and (term_coverage or 0.0) < _INSUFFICIENT_COVERAGE:
         state = IRRELEVANT
         reasons.append("best similarity and question-term coverage are both below the usable floor")
@@ -498,18 +472,26 @@ def assess_evidence_sufficiency(question: str, hits: list[dict] | None) -> dict:
     elif conflicts:
         state = CONTRADICTORY
         reasons.append(f"{conflicts} potential evidence disagreement(s)")
-    elif partial_missing_orgs:
+    elif soft_missing:
         state = PARTIALLY_SUFFICIENT
-        reasons.append(f"partial entity match (missing: {', '.join(partial_missing_orgs)})")
+        reasons.append(f"the evidence does not name: {', '.join(soft_missing)}")
     elif ((term_coverage is not None and term_coverage < _PARTIAL_COVERAGE)
-          or (anchor_coverage is not None and anchor_coverage < _ANCHOR_FLOOR)):
+          or (anchor_coverage is not None and anchor_coverage < _ANCHOR_FLOOR)
+          or missing_anchors):
         state = PARTIALLY_SUFFICIENT
         if term_coverage is not None and term_coverage < _PARTIAL_COVERAGE:
             reasons.append(
                 f"{term_coverage:.0%} question-term coverage leaves part of the question open")
-        if anchor_coverage is not None and anchor_coverage < _ANCHOR_FLOOR:
-            reasons.append(
-                f"only {anchor_coverage:.0%} of the question's salient anchors appear in the evidence")
+        # Name exactly what is missing so the answer can say it is not stated.
+        not_mentioned = list(dict.fromkeys([*missing_anchors, *(t for t in uncovered if len(t) >= 4)]))
+        if not_mentioned:
+            reasons.append(f"the evidence does not mention: {', '.join(not_mentioned)}")
+    elif uncovered and len(required) <= 6 and any(len(term) >= 4 for term in uncovered):
+        # A focused question whose specific attribute is never mentioned
+        # ("... passport number" when no passport appears): answer only what the
+        # evidence states and say plainly what it does not.
+        state = PARTIALLY_SUFFICIENT
+        reasons.append(f"the evidence does not mention: {', '.join(t for t in uncovered if len(t) >= 4)}")
     else:
         state = SUFFICIENT
         reasons.append("evidence covers the question's content terms and salient anchors")

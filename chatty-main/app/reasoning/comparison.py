@@ -4,7 +4,7 @@ Implements PRD §6.11 and Tech Plan §14 with:
 - Centralized currency, scale, unit, parentheses-negative, and table-header normalization
 - Period-aware comparative extraction across multi-year annual reports
 - Strict separation of retrieved-evidence absence vs verified complete-document absence
-- Financial metric & GAAP/Non-GAAP comparability enforcement
+- Metric identity & qualifier comparability enforcement (label-derived)
 """
 from __future__ import annotations
 
@@ -16,9 +16,9 @@ from typing import Any, Callable
 from app.reasoning.normalization import (
     PERIOD_PATTERN,
     check_comparability,
-    classify_financial_metric,
+    classify_metric,
     extract_header_unit_context,
-    extract_report_publication_year,
+    extract_document_year,
     normalize_period,
     parse_numeric_value,
     period_year,
@@ -59,11 +59,10 @@ _STOP_FIELDS = frozenset({
 
 
 def _normalize_field_name(raw: str) -> str:
-    # Strip period tokens and GAAP/Non-GAAP qualifiers from canonical field name
-    # while keeping `period` and `accounting_basis` intact on the observation so
-    # comparability checks catch GAAP vs Non-GAAP mismatches cleanly.
+    # Strip period tokens from the canonical field name. Prefixed qualifiers
+    # ("non-recurring") stay in the label and are also recorded separately as
+    # `accounting_basis`, so qualified and unqualified figures are never merged.
     cleaned = PERIOD_PATTERN.sub(" ", raw or "")
-    cleaned = re.sub(r"\b(?:non[-\s]?gaap|gaap)\b", " ", cleaned, flags=re.I)
     cleaned = re.sub(r"[_\-]+", " ", cleaned.lower().strip())
     cleaned = re.sub(r"\b(the|a|an|for|in)\b", " ", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned)
@@ -93,7 +92,7 @@ def _build_observation(
     verification_status: str = STATUS_FOUND,
 ) -> dict[str, Any]:
     norm_field = _normalize_field_name(field_raw)
-    fin_meta = classify_financial_metric(field_raw, context_line)
+    fin_meta = classify_metric(field_raw, context_line)
     raw_curr = _extract_raw_currency_token(parsed["display_value"]) or header_currency
     num_val = parsed["normalized_value"]
     norm_curr = parsed["currency"]
@@ -228,7 +227,7 @@ def extract_field_observations(
 
     lines = text.splitlines()
     header_ctx = extract_header_unit_context(text)
-    report_year = extract_report_publication_year(document_name, text)
+    report_year = extract_document_year(document_name, text)
     if page_number is None and source_location:
         m_pg = re.search(r"\bPage\s+(\d+)\b", str(source_location), re.I)
         if m_pg:
@@ -305,7 +304,7 @@ def compare_fields(observations: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
     - Distinguishes comparable, currency_mismatch, unit_mismatch, unknown_unit, incomparable
     - Preserves original display strings alongside normalized numeric values
-    - Never compares across mismatched accounting basis (GAAP vs Non-GAAP) or different metric families
+    - Never compares across mismatched qualifiers (e.g. non-X vs X) or different metric labels
     - Flags overlapping period disclosures across multi-year annual reports and true same-doc conflicts
     """
     if len(observations) < 2:

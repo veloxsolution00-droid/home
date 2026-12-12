@@ -55,7 +55,7 @@ _DANGLING_FRAGMENT_RE = re.compile(
 _AMBIGUOUS_COMPARE_RE = re.compile(
     r"^\s*(?:please\s+)?(?:compare|contrast|what(?:'s| is) the difference between)\s+"
     r"(?:the\s+)?(?:two|both|these|those)\s+"
-    r"(?:(?:annual|financial|quarterly|technical|uploaded|latest|recent|fiscal)\s+)?"
+    r"(?:[a-z][a-z-]*\s+)?"  # any single qualifier ("uploaded", "latest", ...)
     r"(models?|versions?|options?|plans?|reports?|documents?|files?|sections?|approaches?|products?|systems?|configs?|configurations?)"
     r"(?:\b.*)?$",
     re.I,

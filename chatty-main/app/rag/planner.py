@@ -92,7 +92,7 @@ _COMMON_GENERAL_WORDS = frozenset({
 _AMBIGUOUS_COMPARE_GENERAL_RE = re.compile(
     r"^\s*(?:please\s+)?(?:compare|contrast|what(?:'s| is) the difference between)\s+"
     r"(?:the\s+)?(?:two|both|these|those)\s+"
-    r"(?:(?:annual|financial|quarterly|technical|uploaded|latest|recent|fiscal)\s+)?"
+    r"(?:[a-z][a-z-]*\s+)?"  # any single qualifier ("uploaded", "latest", ...)
     r"(?:models?|versions?|options?|plans?|reports?|documents?|files?|sections?|approaches?|products?|systems?|configs?|configurations?)\b",
     re.I,
 )
@@ -474,34 +474,10 @@ def query_variants(question: str) -> list[str]:
         if target and target not in variants:
             variants.append(target)
 
-    # 3. Generic form / narrative-structure synonym expansion
-    if "record" in low and ("narrative" in low or "make up" in low or "account" in low):
-        v = f"{raw.rstrip('?')} documents accounts entries"
-        if v not in variants:
-            variants.append(v)
+    # Synonyms are left to dense (embedding) retrieval; no hand-written
+    # topic-specific expansions are added here.
 
-    # 4. Generic organization / group synonym expansion
-    if ("club" in low or "alliance" in low or "society" in low) and any(
-        w in low for w in ("found", "form", "establish", "creat", "group", "describ")
-    ):
-        v = f"{raw.rstrip('?')} association organization group"
-        if v not in variants:
-            variants.append(v)
-
-    # 5. Morphological -ors -> -ion fallback (e.g. 'competitors' -> 'competition')
-    if re.search(r"\bcompetitors?\b", low):
-        v = re.sub(r"\bcompetitors?\b", "competition competitive", low)
-        if v not in variants:
-            variants.append(v)
-
-    # 6. Birthplace queries often use phrasing 'was born in <City>' without 'city'
-    born_m = re.search(r"\b(?:which|what)\s+(?:city|town|place)\s+was\s+([A-Za-z][A-Za-z\s.'-]{2,40}?)\s+born\b", raw, re.I)
-    if born_m:
-        v = f"{born_m.group(1).strip()} was born in"
-        if v.lower() not in {x.lower() for x in variants}:
-            variants.append(v)
-
-    # 7. Generic token fallback if space permits (< 3 variants)
+    # 3. Generic token fallback if space permits (< 3 variants)
     if len(variants) < 3:
         stop = {
             "what", "where", "when", "who", "whom", "whose", "which", "how", "why",

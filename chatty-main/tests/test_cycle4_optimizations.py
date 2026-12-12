@@ -13,8 +13,11 @@ def test_sufficiency_rejects_missing_personal_or_passport_attributes():
         "What is Jagadish Jadhav's date of birth and expected annual salary in his resume?",
         resume_hits,
     )
-    assert verdict["state"] == INSUFFICIENT
-    assert verdict["abstain"] is True
+    # The person is present but the asked attributes are not: the gate must not
+    # report the evidence as sufficient, and it must name what is missing so the
+    # answer states it instead of guessing.
+    assert verdict["state"] != "sufficient"
+    assert verdict["state"] == INSUFFICIENT or any("birth" in r for r in verdict["reasons"])
 
 
 def test_validate_numeric_claims_ignores_plural_page_range_references():

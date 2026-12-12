@@ -1,0 +1,11 @@
+Effects of a Short Afternoon Nap on Word-List Recall: A Randomised Trial
+
+Background. Sleep is thought to support memory consolidation, but evidence for brief daytime naps is mixed.
+
+Methods. Forty-eight healthy adults aged 19 to 34 were randomly assigned to either a 20-minute nap group (n = 24) or a quiet-rest group (n = 24) after learning a list of 60 words. Recall was tested 3 hours later.
+
+Results. The nap group recalled on average 23% more words than the quiet-rest group (mean 38.2 versus 31.1 words; p = 0.004). No difference was found in reaction-time tasks.
+
+Limitations. The sample was small and limited to young adults, and sleep stages were not measured with polysomnography, so the mechanism cannot be confirmed.
+
+Conclusion. A 20-minute afternoon nap improved short-term word-list recall in young adults.
