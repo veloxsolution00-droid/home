@@ -2,6 +2,8 @@
 
 A private, universal + document-grounded AI chatbot. Chat naturally on general topics, query specific uploaded files, compare across multiple documents, or blend document evidence with general reasoning—with automatic four-way source routing, traceable inline citations (`[1]`, `[2]`), claim-level provenance, and zero cloud dependencies.
 
+For what has changed, the latest evaluation results and what is still pending, see `PROJECT_STATUS.md`. For a client presentation, see `DEMO_GUIDE.md`.
+
 ---
 
 ## Architecture Overview
@@ -26,6 +28,10 @@ Application Machine (Localhost / Opt-In LAN)        Ollama Inference Target (Loc
 * **Document-agnostic by design:** no rule depends on a subject area (finance, legal, HR, ...). Document types are recognised by layout only (prose, table/spreadsheet, question bank), acronyms are learned from the documents themselves (initials and inline definitions such as "Service Level Agreement (SLA)"), and document names are matched by what is distinctive in the uploaded library.
 * **Complex and multi-part questions:** independent parts ("What is X? Who is Y?") are answered one by one. Parts that depend on each other (comparison, total or average, if/then conditions, cause and effect, ranking, or a later part that refers back with "it/that/they") are retrieved per part, every part is guaranteed at least one passage, and one cited answer is written from the pooled evidence (`MAX_JOINT_QUESTION_PARTS`, default 4; longer requirement lists are answered part by part).
 * **Context that crosses page breaks:** when a chunk ends mid-sentence at the bottom of a page (or starts mid-sentence at the top), the continuation from the neighbouring page is attached as supporting context, so facts split across pages are not lost.
+* **Headline figures kept with their labels:** PDFs often lay out "stat tiles" (for example `90%` above "Improved Security Visibility"), and text extraction returns all the figures first and all the labels after. Extraction re-pairs them (`90% Improved Security Visibility`) when the layout is unambiguous, and leaves the text unchanged when it is not. Documents uploaded before this change keep the old text until they are uploaded again.
+* **Document names recognised in questions:** besides distinctive title words, a question can name a document by an acronym in its file name ("SIEM", "PAM") or by a two-word phrase from it ("Threat Hunting"). When a question names a document this way, other documents that merely share a phrase with it are not used, so one product's figures are not attributed to another.
+* **Comparisons answered one document at a time:** "Compare X and Y" over two to four named documents is split into one question per document. Each part is answered only from that document's passages, then the parts are shown side by side (`reasoning_mode: "per_document"`), so the model never sees both documents' figures in one prompt.
+* **Empty and wrongly denied answers caught:** a draft that has citations but no actual content ("was released in year [1]", "supports the following: [1]") is rejected. A draft that only says the topic is "not mentioned", while the retrieved passages do contain it, triggers one re-read of the evidence. The question-word check also matches word families ("compatible" and "compatibility"), so wording differences no longer cause refusals.
 * **Meaning-level claim check:** after citation and numeric validation, every cited sentence is scored against its cited passage by a local NLI model (`models/nli/nli-deberta-v3-xsmall-int8`, staged by `scripts/stage_offline_assets.py`). A sentence that the cited passage confidently contradicts is removed; if nothing verifiable is left, the answer is withheld. Sentences the model cannot confirm (paraphrase, arithmetic, synthesis) are kept and reported as `unverified` in `retrieval.claim_support`.
 * **Streaming progress (`POST /chat/stream`):** server-sent events report each stage (searching, passages found, writing, verifying) while the answer is prepared, then deliver the same JSON body as `/chat`. Draft text is never streamed: the answer is sent only after it has been verified.
 * **4-day cache lifecycle (`CACHE_TTL_SECONDS=345600`):** Expired SQLite `cache_entries` (> 4 days old) are purged automatically on query arrival (`memory_cleared: true`, `memory_notice: "The previous memory has been cleared."`) and displayed in the React UI (inline stream banner + toast notification) before storing the new query. Sidebar `chat_sessions` remain preserved.
@@ -123,6 +129,13 @@ When using a remote GPU host (`11434`), ensure Ollama listens on LAN and restric
 # server with its own data folder, scores facts, tables, cross-page, joint/logical,
 # false-premise and unanswerable questions). Questions: scripts\universal_eval_questions.json
 .\.venv\Scripts\python.exe scripts\universal_eval.py
+
+# Evaluation on your own uploaded library. Copies data\ to evaluation\library\runtime and
+# starts its own server on port 8766, so the real library and chat history are untouched.
+# Questions: evaluation\library\questions.json (made by evaluation\library\build_questions.py).
+# --reingest re-uploads the original files so the latest extraction is used;
+# --limit N asks N questions per scenario; --only <scenario>; --resume continues a stopped run.
+.\.venv\Scripts\python.exe scripts\library_eval.py --reingest --limit 7
 
 # Offline retrieval evaluation against a labelled JSONL question set
 .\.venv\Scripts\python.exe scripts\evaluate_retrieval.py path\to\eval.jsonl

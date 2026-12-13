@@ -18,7 +18,9 @@ shown. They deliberately cover five formats and five unrelated subjects.
    restart loads the language model onto the GPU and can take 1–2 minutes; after
    that, answers take about 5–10 seconds.
 3. If the library already holds documents you do not want to show, delete them
-   from the document library page first.
+   from the document library page first. Documents uploaded before 2026-12-13
+   were read with the old PDF extraction: delete and upload them again so
+   headline figures stay with their labels.
 4. Turn off Wi-Fi if you want to prove the "fully offline" point live.
 
 ---
@@ -90,6 +92,11 @@ not attributed to the documents.
 - Scanned documents are read with OCR; quality depends on the scan.
 - English documents are supported best.
 - A larger model can be used on a machine with a stronger GPU for harder workloads.
+- On a real library of 29 product datasheets, 700 test questions scored 66.7%
+  before the latest fixes. Single facts, refusals and follow-ups are strongest;
+  comparisons and long lists are weakest. See `PROJECT_STATUS.md`. If the client
+  asks about their own documents, keep to single-product fact questions until
+  the next evaluation confirms the comparison fixes.
 
 ---
 

@@ -1,5 +1,7 @@
 # RND2 RAG Optimization Audit
 
+> Historical report from before the December 2026 work. Its measurements are out of date; see `PROJECT_STATUS.md` for current results.
+
 ## Audit findings
 
 - The project already has a custom Chroma/FTS5 hybrid pipeline, RRF, BGE ONNX embedding and reranking, document-aware chunking, sufficiency checks, numeric validation, bounded recovery, and retrieval/answer caches. The changes below keep that architecture and its existing data paths.
