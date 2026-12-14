@@ -160,12 +160,10 @@ def verify_claims(
         "2. no citation points to a passage that fails to support its claim;\n"
         "3. any number, date, or proper name in a claim actually appears in that claim's cited "
         "passage;\n"
-        "4. the claims answer the QUESTION that was asked rather than a related question, and for a "
-        "question asking for an explicit list, steps, or set, every distinct item in the cited "
-        "passage is included.\n"
+        "4. the claims answer the QUESTION that was asked rather than a related question.\n"
         "If all of these hold, answer YES. If any of them fails, answer NO.\n"
         "Answer with a single word on the FIRST line: YES or NO.\n"
-        f"QUESTION: {question}\n\n" + "\n\n".join(claim_pairs) + "\nANSWER:"
+        f"QUESTION: {question}\n\n" + "\n\n".join(p[:max(400, (max(2000, int(getattr(settings, "model_context_tokens", 5120)) * 2 - 1500)) // max(1, len(claim_pairs)))] for p in claim_pairs) + "\nANSWER:"
     )
     token_limit = settings.verify_max_tokens if max_tokens is None else max_tokens
     response = generate_fn(verdict_prompt, num_predict=token_limit).strip()

@@ -4,7 +4,7 @@
 
 **Status:** Reflects the current offline implementation: hybrid retrieval over ChromaDB + SQLite FTS5 with RRF fusion and mandatory ONNX BGE reranking, deterministic citation re-alignment, selective (risk-based) claim verification, 4-way source routing, a 4-day persistent cache, and a local/remote Ollama switcher. Validated by the in-tree test and evaluation tooling (`pytest`, `tests/eval_live_corpus.py`, `scripts/evaluate_retrieval.py`).
 
-**Product:** RND2 — Universal Offline Document Intelligence Platform
+**Product:** Universal Offline Document Intelligence Platform
 
 **Deployment:** Fully offline, local loopback (`127.0.0.1`)
 

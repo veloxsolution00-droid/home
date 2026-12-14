@@ -19,6 +19,7 @@ CURRENCY_ALIASES: dict[str, str] = {
     "inr": "INR",
     "rs": "INR",
     "rs.": "INR",
+    "Rs": "INR",
     "rupee": "INR",
     "rupees": "INR",
     "£": "GBP",

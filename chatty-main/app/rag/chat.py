@@ -981,7 +981,7 @@ def _refine_generated_draft(question: str, text: str, hits: list[dict]) -> str:
     cleaned = re.sub(r"(?<!\[)\b(\d+)\s+\[\1\]", r"[\1]", cleaned)
     # Unwrap non-citation bracketed entity names (e.g. "[Foodhall Franchises Limited]")
     cleaned = re.sub(
-        r"\[(?!\d+(?:\s*,\s*\d+)*\])(?!DOC_\d+\])([A-Za-z0-9][^\[\]\n]{3,80})\]",
+        r"\[(?!\d+(?:\s*,\s*\d+)*\])(?!DOC_\d+\])([A-Za-z0-9][^\[\]\n]{1,80})\]",
         r"\1",
         cleaned,
     )
@@ -3998,7 +3998,17 @@ def _answer_one_impl(question, indexed, owner_id, doc_types=None, response_mode=
                         "potential_conflicts": potential_conflicts}
 
     if task_type not in ("calculation",) and not (str(retrieval.get("selected_draft") or "").startswith("extractive_")):
-        ungrounded_entities = _ungrounded_answer_entities(normalized, result or "", evidence, hits)
+        _ev_text = " ".join(str((e.get("text") if isinstance(e, dict) else e) or "") for e in (evidence or []))
+        _known_acronyms = set(re.findall(r"\b[A-Z]{2,8}\b", f"{normalized} {_ev_text}"))
+        _ans_str = result or ""
+        _acronym_exp_words: set[str] = set()
+        for _acr in _known_acronyms:
+            for _m in re.finditer(rf"\b{_acr}\s*\(([^)]+)\)|([A-Z][A-Za-z0-9& -]{{3,80}})\s*\({_acr}\)", _ans_str):
+                _acronym_exp_words.update(w.lower() for w in re.findall(r"[A-Za-z]+", _m.group(1) or _m.group(2) or ""))
+        ungrounded_entities = [
+            e for e in _ungrounded_answer_entities(normalized, _ans_str, evidence, hits)
+            if e.lower() not in _acronym_exp_words and not re.search(rf"\b{re.escape(e)}\b", _ev_text, re.I)
+        ]
         if ungrounded_entities:
             retrieval["failure_stage"] = "ungrounded_answer_entity"
             retrieval["ungrounded_answer_entities"] = ungrounded_entities
