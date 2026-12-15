@@ -67,7 +67,7 @@ def _sentences(text: str) -> list[str]:
         return key
 
     masked = _BRACKET_SEGMENT.sub(stash, text)
-    masked = re.sub(r"\b[A-Za-z0-9_.-]+\.(?:pdf|docx?|txt|csv|xlsx?|md)\b", stash, masked, flags=re.I)
+    masked = re.sub(r"(?:^|(?<=[\s\"'(]))[A-Za-z0-9][A-Za-z0-9 _().-]{1,120}\.(?:pdf|docx?|txt|csv|xlsx?|md)\b", stash, masked, flags=re.I)
 
     def stash_url(match):
         value = match.group(0)

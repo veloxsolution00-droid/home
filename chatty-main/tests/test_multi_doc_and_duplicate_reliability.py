@@ -155,3 +155,26 @@ def test_phase10_1_multiline_and_bullet_citations():
         source_labels=sources,
     )
     assert decimal_and_file["valid"] is True
+
+
+def test_citation_multiword_filename_with_spaces_and_parens():
+    from app.rag.citations import _sentences
+
+    text = "According to 41_Unified Endpoint Security Management (UESM).pdf, the agent supports MFA [1]. It also supports SSO [1]."
+    sents = _sentences(text)
+    assert len(sents) == 2
+    assert not any(s.strip().startswith("pdf") for s in sents)
+
+
+def test_ungrounded_entity_sentence_and_bullet_initial_cases():
+    from app.rag.chat import _ungrounded_answer_entities
+
+    ev = "The system supports MFA and SSO for all endpoints."
+    hits = [{"metadata": {"filename": "41_Unified Endpoint Security Management (UESM).pdf"}}]
+
+    assert _ungrounded_answer_entities("What does it support?", "It supports MFA [1].\nThese features are built in.", ev, hits) == []
+    assert _ungrounded_answer_entities("What does it support?", "Capabilities:\n- These features are built in.\n- The agent runs locally.", ev, hits) == []
+    assert _ungrounded_answer_entities("What does it support?", "It supports MFA (This is enabled by default) [1].", ev, hits) == []
+    assert _ungrounded_answer_entities("What does it support?", "It supports MFA; These controls are active [1].", ev, hits) == []
+    assert "AcmeCorp" in _ungrounded_answer_entities("What does it support?", "It is built by AcmeCorp for endpoints [1].", ev, hits)
+    assert "Tokyo" in _ungrounded_answer_entities("What does it support?", "It is hosted in Tokyo for endpoints [1].", ev, hits)

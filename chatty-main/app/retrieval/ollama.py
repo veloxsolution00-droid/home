@@ -784,54 +784,60 @@ def _switch_ollama_target_locked(
 
 def _request_model(model, endpoint, payload, timeout):
     base_url = _resolve_ollama_base_url()
+    is_local = "127.0.0.1" in base_url or "localhost" in base_url
+    target_label = "Local Ollama" if is_local else "Remote GPU Ollama"
     request_started = time.perf_counter()
-    try:
-        response = _ollama_post(
-            f"{base_url}{endpoint}",
-            json=payload,
-            timeout=_lan_timeout(timeout),
-        )
-        if response.status_code == 404:
-            raise OllamaUnavailableError(
-                f"Remote GPU Ollama at {base_url} could not find model '{model}'. "
-                f"Run `ollama pull {model}` on your friend's GPU PC, then verify `/api/tags`. "
-                f"Endpoint response: {response.text[:500]}"
+    for attempt in range(2):
+        try:
+            response = _ollama_post(
+                f"{base_url}{endpoint}",
+                json=payload,
+                timeout=_lan_timeout(timeout),
             )
-        response.raise_for_status()
-        return response.json()
-    except OllamaUnavailableError:
-        raise
-    except requests.ConnectionError as exc:
-        raise OllamaUnavailableError(
-            f"Cannot connect to remote GPU Ollama at {base_url}. "
-            "Check your friend's Wi-Fi IP in OLLAMA_HOST (.env) and Wi-Fi connection (no local CPU fallback). "
-            f"Original error: {exc}"
-        ) from exc
-    except requests.Timeout as exc:
-        raise OllamaUnavailableError(
-            f"Remote GPU Ollama at {base_url} timed out while using model '{model}' after {timeout} seconds. "
-            "Check Wi-Fi latency or increase TIMEOUT in .env. "
-            f"Original error: {exc}"
-        ) from exc
-    except requests.HTTPError as exc:
-        detail = exc.response.text[:700] if exc.response is not None else str(exc)
-        low_detail = detail.lower()
-        if any(tok in low_detail for tok in ("context length", "num_ctx", "too many tokens", "prompt too long")):
+            if response.status_code == 404:
+                raise OllamaUnavailableError(
+                    f"{target_label} at {base_url} could not find model '{model}'. "
+                    f"Run `ollama pull {model}` and verify `/api/tags`. "
+                    f"Endpoint response: {response.text[:500]}"
+                )
+            response.raise_for_status()
+            return response.json()
+        except OllamaUnavailableError:
+            raise
+        except requests.ConnectionError as exc:
+            err_s = str(exc)
+            is_transient = any(tok in err_s for tok in ("RemoteDisconnected", "ConnectionResetError", "ProtocolError"))
+            if attempt == 0 and is_transient:
+                time.sleep(0.5)
+                continue
+            hint = "Ensure Ollama is running locally." if is_local else "Check your friend's Wi-Fi IP in OLLAMA_HOST (.env) and Wi-Fi connection (no local CPU fallback)."
             raise OllamaUnavailableError(
-                f"Remote Ollama context error for model '{model}' (MODEL_CONTEXT_TOKENS={settings.model_context_tokens}): {detail}"
+                f"Cannot connect to {target_label} at {base_url}. {hint} Original error: {exc}"
             ) from exc
-        raise OllamaUnavailableError(
-            f"Remote Ollama returned an HTTP error for model '{model}': {detail}"
-        ) from exc
-    except (ValueError, KeyError) as exc:
-        raise OllamaUnavailableError(
-            f"Remote Ollama returned an invalid response for model '{model}': {exc}"
-        ) from exc
-    finally:
-        logger.info(
-            "Ollama HTTP request finished: base_url=%s model=%s endpoint=%s elapsed_seconds=%.3f",
-            base_url, model, endpoint, time.perf_counter() - request_started,
-        )
+        except requests.Timeout as exc:
+            raise OllamaUnavailableError(
+                f"{target_label} at {base_url} timed out while using model '{model}' after {timeout} seconds. "
+                f"Original error: {exc}"
+            ) from exc
+        except requests.HTTPError as exc:
+            detail = exc.response.text[:700] if exc.response is not None else str(exc)
+            low_detail = detail.lower()
+            if any(tok in low_detail for tok in ("context length", "num_ctx", "too many tokens", "prompt too long")):
+                raise OllamaUnavailableError(
+                    f"{target_label} context error for model '{model}' (MODEL_CONTEXT_TOKENS={settings.model_context_tokens}): {detail}"
+                ) from exc
+            raise OllamaUnavailableError(
+                f"{target_label} returned an HTTP error for model '{model}': {detail}"
+            ) from exc
+        except (ValueError, KeyError) as exc:
+            raise OllamaUnavailableError(
+                f"{target_label} returned an invalid response for model '{model}': {exc}"
+            ) from exc
+        finally:
+            logger.info(
+                "Ollama HTTP request finished: base_url=%s model=%s endpoint=%s elapsed_seconds=%.3f",
+                base_url, model, endpoint, time.perf_counter() - request_started,
+            )
 
 
 def embed(texts):

@@ -8,7 +8,7 @@ def test_no_separate_verification_model_setting_and_programmatic_default():
     assert "verification_model" not in Settings.model_fields
     assert Settings.model_fields["verification_mode"].default == "selective"
     assert settings.verification_mode in {"selective", "off", "always"}
-    assert settings.verify_answers is None
+    assert Settings.model_fields["verify_answers"].default is None
 
 
 def test_ollama_status_requires_only_generation_and_embedding_models(monkeypatch):

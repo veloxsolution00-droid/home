@@ -9,7 +9,9 @@ import ProcessingQueue from './components/ProcessingQueue.jsx'
 import BackgroundScene from './components/BackgroundScene.jsx'
 import { api } from './lib/api.js'
 
-const newId = () => crypto.randomUUID().replaceAll('-', '')
+const newId = () => (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+  ? crypto.randomUUID().replaceAll('-', '')
+  : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}${Math.random().toString(36).slice(2, 10)}`)
 const isIndexed = d => d.processing_status === 'indexed' && (d.indexing_status || 'complete') === 'complete'
 
 const RESPONSE_MODES = [

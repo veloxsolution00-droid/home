@@ -497,7 +497,7 @@ def _ungrounded_answer_entities(question: str, answer_text: str, evidence: str, 
     acronym_tokens = matching_acronym_tokens(f"{q_low} {haystack}")
 
     ungrounded = []
-    for cap in re.findall(r"(?<!^)(?<!\. )(?<!\? )(?<!: )\b([A-Z][A-Za-z]{2,})\b", first_sent):
+    for cap in re.findall(r"(?<!^)(?<!\. )(?<!\? )(?<!: )(?<!\n)(?<!- )(?<!• )(?<!; )(?<!\()(?<!\")\b([A-Z][A-Za-z]{2,})\b", first_sent):
         low = cap.casefold()
         if low in _SAFE_ANSWER_CAPS or low in q_low or low in acronym_tokens:
             continue
@@ -540,6 +540,11 @@ def _has_unmatched_question_anchor(question: str, evidence: str) -> bool:
 
     anchors = terms(question) - _ANCHOR_STOP - _ANCHOR_GENERIC
     evidence_terms = terms(evidence, expand_evidence=True)
+    if not anchors:
+        return False
+    matched = anchors & evidence_terms
+    if len(anchors) >= 4 and len(matched) >= max(3, len(anchors) // 2):
+        return False
     return bool(anchors - evidence_terms)
 
 
@@ -3014,6 +3019,10 @@ def _answer_one_impl(question, indexed, owner_id, doc_types=None, response_mode=
             effective_top_k = max(1, retrieval_params["top_k"] + mode_chunk_bonus)
             if mode_key != "normal":
                 effective_top_k = min(effective_top_k, 12)
+            elif not is_multi_doc_compare and not _MULTI_DOCUMENT_QUESTION.search(normalized or "") and task_type not in ("comparison", "summary", "list"):
+                _small_corpus = len(indexed) == 1 and sum(int(d.get("chunk_count") or 0) for d in indexed) <= 12
+                effective_top_k = min(effective_top_k, 3)
+                context_budget = min(context_budget, 3200 if _small_corpus else 3600)
             if is_multi_doc_compare:
                 doc_n = max(2, len(named_docs) if len(named_docs) >= 2 else 2)
                 multi_cap = 12 if mode_key in ("forensic", "forensic_investigation") else 10
@@ -3199,7 +3208,10 @@ def _answer_one_impl(question, indexed, owner_id, doc_types=None, response_mode=
     doc_type = max(type_counts, key=type_counts.get) if type_counts else None
     if type_counts:
         retrieval["document_types"] = sorted(type_counts)
-    expanded_context_count = _attach_adjacent_chunk_context(hits, context_budget)
+    _small_corpus = len(indexed) == 1 and sum(int(d.get("chunk_count") or 0) for d in indexed) <= 12
+    if mode_key == "normal" and scope_mode != "compare" and not _MULTI_DOCUMENT_QUESTION.search(normalized or "") and task_type not in ("comparison", "summary", "list"):
+        context_budget = min(context_budget, 3200 if _small_corpus else 3600)
+    expanded_context_count = 0 if _small_corpus else _attach_adjacent_chunk_context(hits, context_budget)
     retrieval["adjacent_context_chunks_added"] = expanded_context_count
     retrieval["expanded_context_chars"] = sum(
         len(hit.get("context_text") or hit.get("text", "")) for hit in hits

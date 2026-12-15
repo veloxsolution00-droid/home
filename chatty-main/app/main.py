@@ -216,7 +216,7 @@ async def security_auth_and_rate_limit_middleware(request: Request, call_next):
     # Bounded sliding-window rate limiter on expensive chat/upload/admin endpoints
     limit_rpm = int(getattr(settings, "rate_limit_requests_per_minute", 120) or 0)
     if limit_rpm > 0 and (
-        norm_path == "/chat" or norm_path == "/documents/upload" or norm_path.startswith("/admin/")
+        norm_path in ("/chat", "/chat/stream") or norm_path == "/documents/upload" or norm_path.startswith("/admin/")
     ):
         client_ip = (request.client.host if request.client else "") or "local"
         now_ts = time.monotonic()
