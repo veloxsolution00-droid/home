@@ -62,21 +62,28 @@ IRRELEVANT = "irrelevant"
 # "why" or "many" never has to appear in the evidence, and a capitalised word
 # only counts as a salient anchor when it is not one of these.
 _GATE_STOP = frozenset({
-    "about", "according", "again", "also", "among", "answer", "any", "because",
-    "been", "before", "being", "between", "book", "books", "both", "came",
-    "cannot", "chapter", "chapters", "could", "describe", "did", "does",
-    "doing", "done", "during", "each", "either", "else", "explain", "first",
-    "from", "give", "given", "gives", "into", "its", "just", "kind", "kinds",
-    "many", "mention", "might", "more", "most", "much", "must", "need",
-    "needs", "neither", "next", "once", "only", "other", "others", "please",
-    "provide", "rather", "really", "said", "same", "say", "says", "second",
-    "shall", "should", "since", "some", "state", "stated", "states", "still",
-    "such", "summary", "summarise", "summarize", "tell", "than", "that",
-    "their", "them", "then", "there", "these", "they", "thing", "things",
-    "third", "this", "those", "though", "thus", "very", "want", "wants",
-    "well", "were", "what", "when", "where", "whether", "which", "while",
-    "who", "whom", "whose", "why", "will", "with", "within", "without",
-    "would", "your",
+    "about", "according", "again", "all", "also", "always", "among", "and",
+    "answer", "any", "are", "assume", "assuming", "avoid", "because", "been",
+    "before", "being", "between", "book", "books", "both", "but", "came",
+    "can", "cannot", "chapter", "chapters", "check", "consider", "could",
+    "describe", "did", "does", "doing", "done", "during", "each", "either",
+    "else", "ensure", "every", "explain", "few", "first", "for", "four",
+    "from", "get", "getting", "give", "given", "gives", "got", "had", "has",
+    "have", "having", "help", "helps", "her", "here", "hers", "him", "his",
+    "how", "imagine", "into", "its", "just", "keep", "keeps", "kind", "kinds",
+    "make", "makes", "making", "many", "may", "mention", "might", "more",
+    "most", "much", "must", "need", "needs", "neither", "never", "next",
+    "none", "nor", "not", "now", "often", "once", "one", "only", "other",
+    "others", "our", "ours", "please", "prevent", "provide", "rather",
+    "really", "said", "same", "say", "says", "second", "shall", "she",
+    "should", "since", "some", "sometimes", "state", "stated", "states",
+    "still", "stop", "such", "summary", "summarise", "summarize", "suppose",
+    "tell", "than", "that", "their", "them", "then", "there", "these",
+    "they", "thing", "things", "third", "this", "those", "though", "three",
+    "thus", "today", "two", "use", "used", "using", "usually", "very", "want",
+    "wants", "was", "well", "were", "what", "when", "where", "whether",
+    "which", "while", "who", "whom", "whose", "why", "will", "with", "within",
+    "without", "would", "yet", "you", "your", "yours",
     # Question scaffolding, comparison keywords, and document-meta words
     "collection", "collections", "document", "documents", "file", "files",
     "page", "pages", "report", "reports", "discuss", "discusses", "discussed",
@@ -144,8 +151,33 @@ def _salient_anchors(text: str) -> set[str]:
     # Strip filenames (e.g. report_2025.pdf) and explicit "page N" labels before collecting numeric anchors
     scrubbed = re.sub(r"\b[A-Za-z0-9_-]+\.(?:pdf|docx?|txt|csv|xlsx?|pptx?|rtf)\b", " ", text or "", flags=re.I)
     scrubbed_nums = re.sub(r"\bpage\s+\d+(?:\s*[-–]\s*\d+)?\b", " ", scrubbed, flags=re.I)
-    for match in re.findall(r"\b[A-Z][A-Za-z'\u2019\-]{2,}(?:\s+[A-Z][A-Za-z'\u2019\-]{2,})*", scrubbed):
-        for token in match.split():
+    mid_sentence_caps: set[str] = set()
+    cap_spans = list(re.finditer(r"\b[A-Z][A-Za-z'\u2019\-]{2,}(?:\s+[A-Z][A-Za-z'\u2019\-]{2,})*", scrubbed))
+    for match in cap_spans:
+        prefix = scrubbed[:match.start()]
+        at_sentence_start = not prefix.strip() or bool(re.search(r"(?:[.!?]\s+|\n\s*)$", prefix))
+        if not at_sentence_start:
+            for tok in match.group(0).split():
+                nt = _normalise_token(tok)
+                if nt:
+                    mid_sentence_caps.add(nt)
+    for match in cap_spans:
+        span = match.group(0)
+        prefix = scrubbed[:match.start()]
+        at_sentence_start = not prefix.strip() or bool(re.search(r"(?:[.!?]\s+|\n\s*)$", prefix))
+        parts = span.split()
+        # A single plain sentence-case word at sentence start (e.g. "How", "Our", "Passwords")
+        # is ordinary grammar capitalization unless it is an acronym, CamelCase, or also
+        # appears capitalized mid-sentence.
+        if (
+            at_sentence_start
+            and len(parts) == 1
+            and not span.isupper()
+            and not any(ch.isupper() for ch in span[1:])
+            and _normalise_token(span) not in mid_sentence_caps
+        ):
+            continue
+        for token in parts:
             token = _normalise_token(token)
             if token and token not in _GATE_STOP:
                 anchors.add(token)
