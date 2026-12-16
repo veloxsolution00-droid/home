@@ -111,3 +111,29 @@ def test_aggregate_citation_validation_and_boilerplate_helpers():
     ]
     assert _shared_boilerplate_tie(distinct_hits) is False
 
+
+def test_reranker_pool_cap_and_single_conditional_not_split(monkeypatch):
+    from app.retrieval import pipeline
+    from app.question.query_planner import plan_question
+
+    seen = {}
+
+    def fake_rerank(query, candidates, limit=None):
+        seen["count"] = len(candidates)
+        return candidates[: (limit or len(candidates))]
+
+    monkeypatch.setattr(pipeline, "rerank", fake_rerank)
+    many = [
+        {"id": f"c{i}", "text": f"Passage {i} text", "similarity": 0.9 - i * 0.005, "metadata": {}}
+        for i in range(60)
+    ]
+    pipeline.rank_candidates_with_diagnostics("test query", many, limit=6)
+    assert seen["count"] == 28
+
+    plan = plan_question(
+        "Suppose an engineering team ships containers with open-source dependencies without an SBOM; what visibility risk occurs?"
+    )
+    assert plan["decomposed"] is False
+    assert plan["planned_parts"] == 1
+
+

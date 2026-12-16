@@ -95,6 +95,13 @@ _GATE_STOP = frozenset({
     "focus", "focused", "focuses", "main", "mainly", "primary", "primarily",
     "central", "overall", "topic", "topics", "theme", "themes", "purpose",
     "purposes", "overview", "highlights", "highlight", "takeaway", "takeaways",
+    # Conversational layman phrasing / meta-nouns that do not anchor domain meaning
+    "actual", "actually", "basic", "basically", "brief", "briefly",
+    "clear", "clearly", "exact", "exactly", "general", "generally",
+    "mean", "means", "meaning", "plain", "plainly", "product", "products",
+    "short", "simple", "simply", "solution", "solutions", "specific",
+    "specifically", "system", "systems", "work", "works", "working",
+    "word", "words",
 })
 
 _SPLIT_TERMS = re.compile(r"[A-Za-z][A-Za-z0-9'\-]*")
@@ -412,8 +419,21 @@ def assess_evidence_sufficiency(question: str, hits: list[dict] | None) -> dict:
         missing_orgs.append(missing_person)
     # Distinct contact/identifier fields that must not be satisfied by partial substrings like 'mail' or 'number'
     q_low = (question or "").casefold()
-    if re.search(r"\b(?:e-?mail|email\s+address)\b", q_low) and not re.search(r"\b(?:e-?mail)\b|@[a-z0-9.-]+\.[a-z]{2,}", lowered):
-        missing_orgs.append("email/contact")
+    is_premise_check = bool(re.match(
+        r"^\s*(?:does|do|did|is|are|was|were|can|could)\b.*\b(?:claim|state|say|mention|only\s+used\s+for|used\s+only\s+for)\b",
+        q_low,
+    ))
+    asks_contact_email = bool(
+        re.search(
+            r"\b(?:email\s+address|e-?mail\s+id|email\s+id|contact\s+e-?mail)\b"
+            r"|(?:what|who|give|provide|share|find|show|list)\b.{0,25}\b(?:e-?mail)\b"
+            r"(?!\s+(?:spam|phishing|security|gateway|filtering|alerts?|notifications?|campaigns?|attachments?))",
+            q_low,
+        )
+    )
+    if asks_contact_email and not (is_premise_check and (anchor_coverage or 0.0) >= 0.5 and best_similarity >= 0.45):
+        if not re.search(r"\b(?:e-?mail)\b|@[a-z0-9.-]+\.[a-z]{2,}", lowered):
+            missing_orgs.append("email/contact")
     if re.search(r"\bserial\s+number\b", q_low) and not _contains("serial", lowered):
         missing_orgs.append("serial number")
     if re.search(r"\bpassport\s+number\b", q_low) and not _contains("passport", lowered):

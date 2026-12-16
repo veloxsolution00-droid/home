@@ -144,7 +144,7 @@ def reconcile(purge_orphans: bool = False):
         events.append(message)
         db.log_recovery_event("warning", "orphaned_fts", message, None)
 
-    if purge_orphans and (orphan_vectors or orphan_fts):
+    if purge_orphans:
         active_job_doc_ids = {
             job["document_id"]
             for status in ("queued", "processing", "cancel_requested", "deleting")
@@ -203,6 +203,35 @@ def reconcile(purge_orphans: bool = False):
                 purge_msg = f"Purged orphan extracted artifact(s): {purged_extracted}"
                 events.append(purge_msg)
                 db.log_recovery_event("info", "orphaned_extracted_purged", purge_msg, None)
+
+        uploads_dir = Path(db.settings.uploads_path)
+        if uploads_dir.is_dir():
+            known_upload_paths = {
+                str(Path(d["original_path"]).resolve())
+                for d in documents
+                if d.get("original_path")
+            }
+            purged_uploads = 0
+            for up_file in uploads_dir.iterdir():
+                if not up_file.is_file():
+                    continue
+                doc_stem = up_file.stem
+                if (
+                    str(up_file.resolve()) not in known_upload_paths
+                    and doc_stem not in known_ids
+                    and doc_stem not in active_job_doc_ids
+                ):
+                    try:
+                        up_file.unlink(missing_ok=True)
+                        purged_uploads += 1
+                    except Exception as exc:
+                        err_msg = f"Failed to purge orphan upload artifact {up_file.name}: {exc}"
+                        events.append(err_msg)
+                        db.log_recovery_event("error", "orphan_upload_purge_failed", err_msg, doc_stem)
+            if purged_uploads:
+                purge_msg = f"Purged orphan upload file(s): {purged_uploads}"
+                events.append(purge_msg)
+                db.log_recovery_event("info", "orphaned_uploads_purged", purge_msg, None)
     return events
 
 class JobNotFoundError(Exception):

@@ -130,13 +130,13 @@ def extract_document_aliases(
 
     # 4b. Multi-word Title-Case organization/institution phrases -> full alias + natural initialism
     _org_span_re = re.compile(
-        r"\b([A-Z][a-z]{2,}(?:(?:\s+(?:of|and|for|the|on|in|to)){1,2}\s+[A-Z][a-z]{2,}|\s+[A-Z][a-z]{2,}){1,10})\b"
+        r"\b([A-Z][a-z]{2,}(?:(?:[ \t]+(?:of|and|for|the|on|in|to)){1,2}[ \t]+[A-Z][a-z]{2,}|[ \t]+[A-Z][a-z]{2,}){1,10})\b"
     )
     _cand_phrases: list[str] = []
     for org_m in _org_span_re.finditer(head[:2500]):
         span = org_m.group(1).strip()
         # Split nested "Report of the X of the Y" chains into clean sub-phrases too
-        parts = re.split(r"\s+(?:of|for|by|from|in)\s+the\s+", span)
+        parts = re.split(r"[ \t]+(?:of|for|by|from|in)[ \t]+the[ \t]+", span)
         for seg in ([span] + parts):
             cleaned_seg = re.sub(r"^(?:Report|Summary|Notes?|Review|Overview)\s+(?:of|on)\s+(?:the\s+)?", "", seg.strip(), flags=re.I).strip()
             if cleaned_seg and cleaned_seg not in _cand_phrases:

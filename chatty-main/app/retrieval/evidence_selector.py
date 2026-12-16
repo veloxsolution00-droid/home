@@ -10,7 +10,7 @@ _STOP = {"the", "and", "for", "with", "what", "when", "where", "which", "who",
 # from spreading the selected evidence across documents instead of taking the
 # highest-scoring chunks from a single one.
 _MULTI_DOCUMENT = re.compile(
-    r"\b(compare|comparison|contrast|differences?|differ|versus|vs\.?|each|"
+    r"\b(compare|compared|comparing|comparison|contrast|differences?|differ|versus|vs\.?|each|"
     r"respectively|both|across|which documents?|every)\b", re.I)
 
 ACRONYM_PHRASES: dict[str, tuple[str, ...]] = {
@@ -45,6 +45,21 @@ ACRONYM_PHRASES: dict[str, tuple[str, ...]] = {
     "sdk": ("software development kit",),
     "sla": ("service level agreement",),
     "kpi": ("key performance indicator", "key performance indicators"),
+    "soc": ("security operations center", "security operations centers"),
+    "siem": ("security information and event management",),
+    "soar": (
+        "security orchestration automation and response",
+        "security orchestration, automation, and response",
+        "security orchestration, automation and response",
+    ),
+    "iam": ("identity and access management",),
+    "edr": ("endpoint detection and response",),
+    "xdr": ("extended detection and response",),
+    "mdm": ("mobile device management",),
+    "dlp": ("data loss prevention",),
+    "saas": ("software as a service",),
+    "paas": ("platform as a service",),
+    "iaas": ("infrastructure as a service",),
 }
 _ACRONYM_REGEXES: dict[str, tuple[re.Pattern[str], ...]] = {
     acr: tuple(re.compile(rf"\b{re.escape(phrase)}\b", re.I) for phrase in phrases)
@@ -66,6 +81,22 @@ def matching_acronym_tokens(text: str) -> set[str]:
     for m in _INLINE_DEFINED_ACRONYM_RE.finditer(normalized):
         matched.add(m.group(1).lower())
     return matched
+
+
+def expanded_acronym_words(text: str) -> set[str]:
+    """Return expansion words for known acronyms present in `text` (bidirectional acronym grounding)."""
+    raw = text or ""
+    if not raw.strip():
+        return set()
+    words: set[str] = set()
+    for acr, phrases in ACRONYM_PHRASES.items():
+        if re.search(rf"\b{re.escape(acr.upper())}s?\b", raw):
+            for phrase in phrases:
+                for tok in re.findall(r"[a-z]{2,}", phrase.casefold()):
+                    words.add(tok)
+                    if not tok.endswith("s"):
+                        words.add(tok + "s")
+    return words
 
 
 def _terms(text):

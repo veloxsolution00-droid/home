@@ -304,8 +304,11 @@ def update_document(document_id, **fields):
     values.append(document_id)
     with transaction() as conn:
         conn.execute(f"UPDATE documents SET {', '.join(assignments)} WHERE document_id=?", values)
+    if fields.get("processing_status") in {"indexed", "deleted"} or fields.get("indexing_status") == "complete":
+        clear_indexed_vocabulary_cache()
 
 def remove_document_record(document_id):
+    clear_indexed_vocabulary_cache()
     with transaction() as conn:
         conn.execute("DELETE FROM documents WHERE document_id=?", (document_id,))
 
@@ -810,6 +813,11 @@ def indexed_vocabulary(limit=60000):
         if "chunk_search" in str(exc) or "fts5" in str(exc).lower():
             return []
         raise
+
+
+def clear_indexed_vocabulary_cache():
+    """Invalidate the cached FTS vocabulary when indexed documents change."""
+    indexed_vocabulary.cache_clear()
 
 
 def indexed_lexical_statistics(terms):

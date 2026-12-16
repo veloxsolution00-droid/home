@@ -115,6 +115,273 @@ def _extract_pdf_page_table_rows(page, raw_text: str) -> str:
     return "\n".join(out_lines) or raw_text
 
 
+def _bbox_overlaps(a: tuple[float, float, float, float], b: tuple[float, float, float, float], min_overlap: float = 1.0) -> bool:
+    return (min(a[2], b[2]) - max(a[0], b[0])) > min_overlap and (min(a[3], b[3]) - max(a[1], b[1])) > min_overlap
+
+
+def _extract_bordered_pdf_tables(page) -> tuple[list[tuple[float, str]], list[tuple[float, float, float, float]]]:
+    """Extract clean Markdown/pipe-delimited tables using PyMuPDF find_tables when present."""
+    if not hasattr(page, "find_tables"):
+        return [], []
+    try:
+        finder = page.find_tables()
+        tables = list(getattr(finder, "tables", None) or [])
+    except Exception:
+        return [], []
+    formatted: list[tuple[float, str]] = []
+    boxes: list[tuple[float, float, float, float]] = []
+    for tbl in tables:
+        try:
+            raw_rows = tbl.extract() or []
+            bbox = tuple(float(v) for v in tbl.bbox)
+        except Exception:
+            continue
+        cleaned_rows: list[list[str]] = []
+        for r in raw_rows:
+            cells = [re.sub(r"\s+", " ", str(c or "")).strip() for c in (r or [])]
+            if any(cells):
+                cleaned_rows.append(cells)
+        if len(cleaned_rows) < 2:
+            continue
+        width = max(len(r) for r in cleaned_rows)
+        if width < 2:
+            continue
+        non_empty_cols = sum(
+            1 for col_i in range(width)
+            if any(col_i < len(r) and r[col_i] for r in cleaned_rows)
+        )
+        if non_empty_cols < 2:
+            continue
+        non_empty_cells = sum(1 for r in cleaned_rows for c in r if c)
+        if non_empty_cells < 4:
+            continue
+        padded = [r + [""] * (width - len(r)) for r in cleaned_rows]
+        keep_cols = [
+            col_i for col_i in range(width)
+            if any(r[col_i] for r in padded)
+        ]
+        if len(keep_cols) < 2:
+            continue
+        compact_rows = [[r[col_i] for col_i in keep_cols] for r in padded]
+        hdr = compact_rows[0]
+        header_line = " | ".join(hdr[i] or f"Column {i + 1}" for i in range(len(keep_cols)))
+        lines = [f"Columns: {header_line}"]
+        for row_idx, r in enumerate(compact_rows[1:], 2):
+            lines.append(f"Row {row_idx}: " + " | ".join(r))
+        formatted.append((bbox[1], "\n".join(lines)))
+        boxes.append(bbox)
+    return formatted, boxes
+
+
+def _extract_pdf_page_layout_and_tables(page, raw_text: str) -> str:
+    """Reconstruct bordered PDF tables and 2-column prose reading order safely."""
+    if not raw_text or not raw_text.strip():
+        return raw_text or ""
+    tables_out, table_boxes = _extract_bordered_pdf_tables(page)
+    page_w = float(getattr(getattr(page, "rect", None), "width", 0.0) or 0.0)
+    try:
+        blocks_raw = page.get_text("blocks") or []
+    except Exception:
+        blocks_raw = []
+
+    text_blocks: list[tuple[float, float, float, float, str]] = []
+    for b in blocks_raw:
+        if len(b) < 7 or int(b[6] or 0) != 0:
+            continue
+        bx0, by0, bx1, by1, btxt = float(b[0]), float(b[1]), float(b[2]), float(b[3]), str(b[4] or "").strip()
+        if not btxt:
+            continue
+        if table_boxes and any(_bbox_overlaps((bx0, by0, bx1, by1), tb) for tb in table_boxes):
+            continue
+        text_blocks.append((bx0, by0, bx1, by1, btxt))
+
+    # Detect clean 2-column layout (side-by-side non-table blocks separated around page midpoint)
+    if page_w >= 200.0 and len(text_blocks) >= 4:
+        left = [blk for blk in text_blocks if blk[2] <= page_w * 0.54 and len(blk[4]) >= 20]
+        right = [blk for blk in text_blocks if blk[0] >= page_w * 0.46 and len(blk[4]) >= 20]
+        if len(left) >= 2 and len(right) >= 2:
+            col_top = max(min(b[1] for b in left), min(b[1] for b in right))
+            col_bot = min(max(b[3] for b in left), max(b[3] for b in right))
+            spanning_inside = [
+                blk for blk in text_blocks
+                if blk[0] < page_w * 0.38 and blk[2] > page_w * 0.62
+                and blk[3] > col_top + 4 and blk[1] < col_bot - 4
+            ]
+            if col_bot > col_top + 20 and not spanning_inside:
+                header_blks = sorted([blk for blk in text_blocks if blk not in left and blk not in right and blk[3] <= col_top + 6], key=lambda t: (t[1], t[0]))
+                footer_blks = sorted([blk for blk in text_blocks if blk not in left and blk not in right and blk[1] >= col_bot - 6], key=lambda t: (t[1], t[0]))
+                left_sorted = sorted(left, key=lambda t: (t[1], t[0]))
+                right_sorted = sorted(right, key=lambda t: (t[1], t[0]))
+                ordered_items: list[tuple[int, float, str]] = []
+                for blk in header_blks:
+                    ordered_items.append((0, blk[1], blk[4]))
+                for blk in left_sorted:
+                    ordered_items.append((1, blk[1], blk[4]))
+                for blk in right_sorted:
+                    ordered_items.append((2, blk[1], blk[4]))
+                for blk in footer_blks:
+                    ordered_items.append((3, blk[1], blk[4]))
+                for _ty, ttxt in tables_out:
+                    ordered_items.append((4, _ty, ttxt))
+                return "\n\n".join(txt for _, _, txt in ordered_items if txt.strip()) or raw_text
+
+    if tables_out and blocks_raw:
+        combined: list[tuple[float, float, str]] = [
+            (blk[1], blk[0], blk[4]) for blk in text_blocks if blk[4].strip()
+        ]
+        for _ty, ttxt in tables_out:
+            if ttxt.strip():
+                combined.append((_ty, 0.0, ttxt))
+        combined.sort(key=lambda item: (item[0], item[1]))
+        joined = "\n\n".join(item[2] for item in combined).strip()
+        if joined:
+            return joined
+
+    base_text = _extract_pdf_page_table_rows(page, raw_text)
+    if tables_out and " | " not in base_text:
+        return "\n\n".join([base_text.strip(), *(t for _, t in tables_out)]).strip()
+    return base_text
+
+
+def _visual_pdf_boundary_lines(page) -> tuple[list[str], list[str]]:
+    """Return visually top and bottom boundary candidate lines using PDF block geometry."""
+    try:
+        blocks = page.get_text("blocks") or []
+    except Exception:
+        blocks = []
+    vis_lines: list[tuple[float, float, float, str]] = []
+    for b in blocks:
+        if len(b) < 7 or int(b[6] or 0) != 0:
+            continue
+        bx0, by0, bx1, by1, btxt = float(b[0]), float(b[1]), float(b[2]), float(b[3]), str(b[4] or "")
+        sublines = [ln.strip() for ln in btxt.splitlines() if ln.strip()]
+        if not sublines:
+            continue
+        n = len(sublines)
+        span_h = max(0.0, by1 - by0)
+        for idx, sub in enumerate(sublines):
+            ly0 = by0 + (span_h * idx / n)
+            ly1 = by0 + (span_h * (idx + 1) / n)
+            vis_lines.append((ly0, ly1, bx0, sub))
+    if not vis_lines:
+        return [], []
+    vis_lines.sort(key=lambda item: (round(item[0], 1), item[2]))
+    if len(vis_lines) < 3:
+        return [], []
+    page_h = float(getattr(getattr(page, "rect", None), "height", 0.0) or 0.0)
+    k = 2 if len(vis_lines) >= 6 else 1
+    top_lines = [
+        sub for ly0, _ly1, _lx0, sub in vis_lines[:k]
+        if page_h <= 0.0 or ly0 <= page_h * 0.25
+    ]
+    bot_lines = [
+        sub for _ly0, ly1, _lx0, sub in vis_lines[-k:]
+        if page_h <= 0.0 or ly1 >= page_h * 0.75
+    ]
+    return top_lines, bot_lines
+
+
+def _find_repeated_pdf_boundary_lines(doc) -> set[str]:
+    """Identify normalized top/bottom header or footer lines repeated across >=60% of PDF pages."""
+    page_count = len(doc)
+    if page_count < 3:
+        return set()
+    min_pages = max(3, int(page_count * 0.60))
+    freq: dict[str, set[int]] = {}
+    for p_idx in range(page_count):
+        page = doc[p_idx]
+        top_lines, bot_lines = _visual_pdf_boundary_lines(page)
+        if top_lines or bot_lines:
+            boundary = top_lines + bot_lines
+        else:
+            try:
+                txt = page.get_text("text") or ""
+            except Exception:
+                continue
+            lines = [ln.strip() for ln in txt.splitlines() if ln.strip()]
+            if len(lines) < 3:
+                continue
+            boundary = (lines[:2] + lines[-2:]) if len(lines) >= 6 else [lines[0], lines[-1]]
+        for ln in boundary:
+            if len(ln) > 120 or len(ln.split()) > 14 or "|" in ln:
+                continue
+            sig = re.sub(r"\d+", "#", ln).strip().casefold()
+            if len(sig) < 3:
+                continue
+            freq.setdefault(sig, set()).add(p_idx)
+    return {sig for sig, pages in freq.items() if len(pages) >= min_pages}
+
+
+def _strip_repeated_boundary_lines(text: str, repeated_sigs: set[str], page=None) -> str:
+    """Strip repeating header/footer boundary lines without altering interior prose."""
+    if not text or not repeated_sigs:
+        return text or ""
+    lines = text.splitlines()
+    if len(lines) <= 2:
+        return text
+    non_empty_idxs = [idx for idx, ln in enumerate(lines) if ln.strip()]
+    if len(non_empty_idxs) < 3:
+        return text
+    remove_idxs: set[int] = set()
+    if page is not None:
+        top_lines, bot_lines = _visual_pdf_boundary_lines(page)
+        if top_lines or bot_lines:
+            top_sigs = {re.sub(r"\d+", "#", ln).strip().casefold() for ln in top_lines} & repeated_sigs
+            bot_sigs = {re.sub(r"\d+", "#", ln).strip().casefold() for ln in bot_lines} & repeated_sigs
+            if not top_sigs and not bot_sigs:
+                return text
+            for sig in top_sigs:
+                for idx in non_empty_idxs:
+                    if idx not in remove_idxs and re.sub(r"\d+", "#", lines[idx].strip()).strip().casefold() == sig:
+                        remove_idxs.add(idx)
+                        break
+            for sig in bot_sigs:
+                for idx in reversed(non_empty_idxs):
+                    if idx not in remove_idxs and re.sub(r"\d+", "#", lines[idx].strip()).strip().casefold() == sig:
+                        remove_idxs.add(idx)
+                        break
+            return "\n".join(ln for idx, ln in enumerate(lines) if idx not in remove_idxs).strip()
+
+    if len(non_empty_idxs) >= 6:
+        boundary_idxs = set(non_empty_idxs[:2] + non_empty_idxs[-2:])
+    else:
+        boundary_idxs = {non_empty_idxs[0], non_empty_idxs[-1]}
+    kept = []
+    for idx, ln in enumerate(lines):
+        if idx in boundary_idxs:
+            sig = re.sub(r"\d+", "#", ln.strip()).strip().casefold()
+            if sig in repeated_sigs:
+                continue
+        kept.append(ln)
+    return "\n".join(kept).strip()
+
+
+def _filter_noisy_ocr_lines(text: str) -> str:
+    """Drop severely garbled visual-OCR symbol/glyph artifacts while keeping readable values."""
+    kept: list[str] = []
+    for ln in (text or "").splitlines():
+        s = ln.strip()
+        if not s:
+            kept.append(ln)
+            continue
+        non_ws = re.sub(r"\s+", "", s)
+        alnum = re.findall(r"[A-Za-z0-9]", s)
+        letters = re.findall(r"[A-Za-z]", s)
+        words_3 = re.findall(r"[A-Za-z]{3,}", s)
+        digits = re.findall(r"\d", s)
+        has_num_unit = bool(re.search(r"(?:[$€£¥₹]\s*\d|\d[\d,.]*\s*%)", s))
+        if len(alnum) < 2:
+            continue
+        if len(letters) == 0 and not has_num_unit and re.search(r"[©®™§¶†‡~|°•■□▪▫◆◇★☆`^_\\]", s):
+            continue
+        if len(words_3) == 0 and len(digits) < 2 and not has_num_unit:
+            continue
+        if non_ws and (len(alnum) / len(non_ws)) < 0.45 and not has_num_unit and len(words_3) < 2:
+            continue
+        kept.append(ln)
+    return "\n".join(kept)
+
+
 def _clean_extracted_pdf_text(text: str, is_ocr: bool = False) -> str:
     """Normalize PDF ligatures, soft-wrapped words, and common OCR numeric typos cleanly."""
     if not text:
@@ -126,6 +393,7 @@ def _clean_extracted_pdf_text(text: str, is_ocr: bool = False) -> str:
     if is_ocr:
         value = re.sub(r"\bmilion\b", "million", value, flags=re.I)
         value = re.sub(r"\bbilion\b", "billion", value, flags=re.I)
+        value = _filter_noisy_ocr_lines(value)
     # Collapse mid-sentence line wraps on non-tabular text while preserving paragraph breaks and bullets
     if not _looks_tabular(value):
         value = re.sub(r"(?<=[A-Za-z,;])\n(?=[a-z(])", " ", value)
@@ -790,6 +1058,7 @@ def iter_extract(path: str | Path, content: bytes | None = None, progress_callba
                 audit["coverage_status"] = "measured"
             if len(doc) > settings.max_pdf_pages:
                 raise ValueError(f"PDF exceeds configured page limit ({settings.max_pdf_pages})")
+            repeated_boundaries = _find_repeated_pdf_boundary_lines(doc)
             for i, page in enumerate(doc, 1):
                 if progress_callback:
                     progress_callback("Extraction", 10 + int(25 * (i - 1) / max(1, len(doc))), f"Reading PDF page {i}/{len(doc)}")
@@ -827,7 +1096,9 @@ def iter_extract(path: str | Path, content: bytes | None = None, progress_callba
                         logger.exception("OCR failed on %s page %s", path.name, i)
                         raise RuntimeError(f"OCR failed on {path.name}, page {i}: {exc}") from exc
                 else:
-                    text = _extract_pdf_page_table_rows(page, text)
+                    text = _extract_pdf_page_layout_and_tables(page, text)
+                    if i >= 2 and repeated_boundaries:
+                        text = _strip_repeated_boundary_lines(text, repeated_boundaries, page=page)
                     text = _clean_extracted_pdf_text(text, is_ocr=False)
                 b = _block(text, f"Page {i}")
                 significant_images = [img for img in page_images if len(img) > 3 and img[2] >= 80 and img[3] >= 80]

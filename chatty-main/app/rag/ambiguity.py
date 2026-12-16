@@ -77,6 +77,11 @@ _AMBIGUOUS_PRONOUN_RE = re.compile(
     r"the\s+(?:model|product|document|report|option|section))\s*(?:say|mean)?\b[.? ]*$",
     re.I,
 )
+_AMBIGUOUS_PRONOUN_SUBJECT_RE = re.compile(
+    r"^\s*(?:how|what|when|where|why|can|could|does|do|did|is|are|will|would)\s+"
+    r"(?:does|do|did|is|are|can|could|will|would)?\s*(?:it|they|this|that)\b",
+    re.I,
+)
 _EXPLICIT_PAIR_RE = re.compile(r"\b[A-Z0-9][A-Za-z0-9._-]{1,}\s+(?:and|vs\.?|versus)\s+[A-Z0-9][A-Za-z0-9._-]{1,}\b")
 
 
@@ -208,7 +213,15 @@ def detect_question_ambiguity(
                 "candidates": doc_names[:4],
             }
 
-    if not has_history and _AMBIGUOUS_PRONOUN_RE.match(raw):
+    has_explicit_entity = bool(
+        re.search(r"\b[A-Z]{2,}\b", raw)
+        or re.search(r"(?<!^)\b[A-Z][a-z]{2,}\b", raw)
+        or re.search(r"\.[A-Za-z]{2,5}\b", raw)
+    )
+    if not has_history and (
+        _AMBIGUOUS_PRONOUN_RE.match(raw)
+        or (_AMBIGUOUS_PRONOUN_SUBJECT_RE.match(raw) and not has_explicit_entity)
+    ):
         candidates = _extract_candidate_entities(hits, documents)
         if len(candidates) >= 2 or len(distinct_hit_docs) >= 2 or scope_doc_count >= 2:
             hint = f" ({', '.join(candidates[:3])})" if candidates else ""

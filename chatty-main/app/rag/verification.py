@@ -467,8 +467,15 @@ def extract_structured_claims(
             # 1. Validate explicit document filename cited in claim text
             mentioned_files = _FILENAME_IN_TEXT_RE.findall(clean_text)
             if mentioned_files and source_filenames:
-                low_fns = {f.lower() for f in source_filenames}
-                if not any(mf.lower() in low_fns or any(mf.lower() in sfn for sfn in low_fns) for mf in mentioned_files):
+                low_fns = {
+                    re.sub(r"\s+\.", ".", re.sub(r"\s+", " ", f)).strip().lower()
+                    for f in source_filenames
+                }
+                if not any(
+                    re.sub(r"\s+\.", ".", re.sub(r"\s+", " ", mf)).strip().lower() in low_fns
+                    or any(re.sub(r"\s+\.", ".", re.sub(r"\s+", " ", mf)).strip().lower() in sfn for sfn in low_fns)
+                    for mf in mentioned_files
+                ):
                     document_validated = False
                     status = "unsupported"
                     reason = "document_name_mismatch"

@@ -282,6 +282,42 @@ def test_chat_purges_expired_cache_returns_memory_notice_and_stores_new_query(mo
     monkeypatch.setattr(settings, "cache_ttl_seconds", 4 * 24 * 3600)
     cache_manager.clear()
 
+
+def test_reconcile_purges_orphan_uploads_and_extracted_artifacts(monkeypatch, tmp_path):
+    import sys
+    import types
+    db = configure_test_storage(monkeypatch, tmp_path)
+    from app.core.config import settings
+    from app.services.documents import reconcile
+
+    keep_up = Path(settings.uploads_path) / "keep-1.pdf"
+    keep_ext = Path(settings.extracted_path) / "keep-1.jsonl"
+    orphan_up = Path(settings.uploads_path) / "orphan-9.pdf"
+    orphan_ext = Path(settings.extracted_path) / "orphan-9.jsonl"
+    for p in (keep_up, keep_ext, orphan_up, orphan_ext):
+        p.write_text("data", encoding="utf-8")
+
+    now = "2026-01-01T00:00:00+00:00"
+    db.save_document({
+        "document_id": "keep-1", "owner_id": "local", "filename": "keep.pdf",
+        "stored_filename": "keep-1.pdf", "original_path": str(keep_up),
+        "content_hash": "h1", "file_format": "pdf", "uploaded_at": now, "updated_at": now,
+        "processing_status": "indexed", "extraction_status": "complete",
+        "indexing_status": "complete", "chunk_count": 0, "extracted_path": str(keep_ext),
+    })
+
+    fake_store = types.SimpleNamespace(
+        collection_document_counts=lambda: {},
+        delete=lambda _did: None,
+    )
+    monkeypatch.setitem(sys.modules, "app.retrieval.store", fake_store)
+
+    events = reconcile(purge_orphans=True)
+    assert any("extracted artifact" in e for e in events)
+    assert any("upload file" in e for e in events)
+    assert keep_up.exists() and keep_ext.exists()
+    assert not orphan_up.exists() and not orphan_ext.exists()
+
     # Seed expired (> 4 days) cached memory in SQLite
     old_ts = time.time() - (4 * 24 * 3600 + 60)
     old_iso = datetime.fromtimestamp(old_ts, tz=timezone.utc).isoformat()
@@ -335,3 +371,39 @@ def test_chat_purges_expired_cache_returns_memory_notice_and_stores_new_query(mo
         assert body2["memory_notice"] is None
 
     cache_manager.clear()
+
+
+def test_reconcile_purges_orphan_uploads_and_extracted_artifacts(monkeypatch, tmp_path):
+    import sys
+    import types
+    db = configure_test_storage(monkeypatch, tmp_path)
+    from app.core.config import settings
+    from app.services.documents import reconcile
+
+    keep_up = Path(settings.uploads_path) / "keep-1.pdf"
+    keep_ext = Path(settings.extracted_path) / "keep-1.jsonl"
+    orphan_up = Path(settings.uploads_path) / "orphan-9.pdf"
+    orphan_ext = Path(settings.extracted_path) / "orphan-9.jsonl"
+    for p in (keep_up, keep_ext, orphan_up, orphan_ext):
+        p.write_text("data", encoding="utf-8")
+
+    now = "2026-01-01T00:00:00+00:00"
+    db.save_document({
+        "document_id": "keep-1", "owner_id": "local", "filename": "keep.pdf",
+        "stored_filename": "keep-1.pdf", "original_path": str(keep_up),
+        "content_hash": "h1", "file_format": "pdf", "uploaded_at": now, "updated_at": now,
+        "processing_status": "indexed", "extraction_status": "complete",
+        "indexing_status": "complete", "chunk_count": 0, "extracted_path": str(keep_ext),
+    })
+
+    fake_store = types.SimpleNamespace(
+        collection_document_counts=lambda: {},
+        delete=lambda _did: None,
+    )
+    monkeypatch.setitem(sys.modules, "app.retrieval.store", fake_store)
+
+    events = reconcile(purge_orphans=True)
+    assert any("extracted artifact" in e for e in events)
+    assert any("upload file" in e for e in events)
+    assert keep_up.exists() and keep_ext.exists()
+    assert not orphan_up.exists() and not orphan_ext.exists()

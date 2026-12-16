@@ -15,11 +15,12 @@ def answer_instructions(intent: str) -> str:
         return (
             "Compare each requested item using the same criteria. When <EVIDENCE> describes items in separate "
             "passages or documents, synthesize a side-by-side comparison directly from what each passage states "
-            "rather than expecting a pre-written comparison. Answer every requested item separately, cite evidence "
-            "for each side, and bind each claim only to the entity its passage supports; never transfer a relation "
-            "from one person or document to another. Only mark a specific criterion as 'not found in the supplied "
-            "documents' if <EVIDENCE> omits that detail for that item, and do not treat missing information as proof "
-            "that a feature or rule does not exist."
+            "rather than expecting a pre-written comparison. List concrete differences, release statuses, and specifics "
+            "from EACH named document; if documents disagree, contrast what each states clearly. Answer every requested "
+            "item separately, cite evidence for each side, and bind each claim only to the entity its passage supports; "
+            "never transfer a relation from one person or document to another. Only mark a specific criterion as "
+            "'not found in the supplied documents' if <EVIDENCE> omits that detail for that item, and do not treat "
+            "missing information as proof that a feature or rule does not exist."
         )
     if intent == "summary":
         return (
@@ -28,5 +29,8 @@ def answer_instructions(intent: str) -> str:
             "not supported by the evidence, state that explicitly."
         )
     if intent == "factual":
-        return "Answer directly and completely, keeping the evidence's original meaning; never use outside knowledge."
+        return (
+            "Answer directly, concisely (1-3 sentences when straightforward), and completely, preserving negations "
+            "and original meaning; correct any false premise from QUESTION explicitly, and never use outside knowledge."
+        )
     return task_guidance(intent)

@@ -79,8 +79,13 @@ def _long_compound_parts(question: str) -> list[str]:
 def plan_question(question: str, max_parts: int = 10) -> dict:
     original = re.sub(r"\s+", " ", (question or "")).strip()
     classification = classify_question(original)
-    parts = _explicit_parts(question or "")
-    if not parts:
+    # Do not split a single-sentence conditional ("Suppose/If ...; what ...?") into two LLM calls.
+    is_single_conditional = (
+        original.count("?") <= 1
+        and bool(re.match(r"^(?:suppose|if|assume|assuming|when|whenever|given\s+that)\b", original, flags=re.I))
+    )
+    parts = [] if is_single_conditional else _explicit_parts(question or "")
+    if not parts and not is_single_conditional:
         parts = _long_compound_parts(original)
     limit = max(1, int(max_parts))
     # Deduplicate once and compare against the limit before truncating, so the

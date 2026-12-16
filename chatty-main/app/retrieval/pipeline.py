@@ -7,8 +7,12 @@ from app.retrieval.fusion import reciprocal_rank_fusion
 from app.retrieval.reranker import rerank
 
 
-def rank_candidates_with_diagnostics(query: str, candidates: list[dict],
-                                     limit: int | None = None) -> tuple[list[dict], dict]:
+def rank_candidates_with_diagnostics(
+    query: str,
+    candidates: list[dict],
+    limit: int | None = None,
+    pool_limit: int | None = None,
+) -> tuple[list[dict], dict]:
     dense = rank_dense_candidates(candidates)
     keyword = rank_keyword_candidates(candidates)
     # Include the merged hybrid order as a third signal. Dense and FTS lists
@@ -24,7 +28,12 @@ def rank_candidates_with_diagnostics(query: str, candidates: list[dict],
     fusion_seconds = time.perf_counter() - t_fuse0
     independent_routes = any("dense_rank" in hit or "keyword_rank" in hit for hit in candidates)
     t_rerank0 = time.perf_counter()
-    ranked = rerank(query, fused, limit=limit)
+    # Cap cross-encoder reranking to top hybrid-fused candidates so CPU reranking
+    # stays fast without dropping top-K recall (or tighter cap for narrow single-doc factual lookups).
+    default_pool = 28 if pool_limit is None else max(6, int(pool_limit))
+    pool_cap = max(default_pool, int(limit or 0))
+    rerank_pool = fused[:pool_cap] if len(fused) > pool_cap else fused
+    ranked = rerank(query, rerank_pool, limit=limit)
     reranking_seconds = time.perf_counter() - t_rerank0
     diagnostics = {
         "dense_candidates": len(dense),

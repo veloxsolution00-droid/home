@@ -2,7 +2,7 @@
 from __future__ import annotations
 import re
 
-_SENTENCE = re.compile(r"[^.!?]+[.!?]?")
+_SENTENCE = re.compile(r"[^.!?]+(?:[.!?]+[\"'”’)]*)?")
 _NUMERIC_REF = re.compile(r"\[\s*\d{1,3}(?:\s*,\s*\d{1,3})*\s*\]")
 _ANY_BRACKET = re.compile(r"\[([^\]\n]+)\]")
 _FILENAME = re.compile(r"\.(?:pdf|docx?|txt|md|xlsx?|pptx?|csv|html?)\b", re.I)
@@ -38,6 +38,25 @@ _ENUMERATOR_ONLY = re.compile(r"^\s*(?:[-•*]|\(\d{1,2}\)|\d{1,2}\s*[.)])\s*$")
 # claims that need citations; the lead-in itself asserts nothing.
 _LEAD_IN_TAIL = re.compile(
     r"[:\-\u2013\u2014]\s*(?:\(\d{1,2}\)|\d{1,2}\s*[.)]|[a-z]\s*[.)])?\s*$")
+
+
+def _is_absence_disclaimer(sentence: str) -> bool:
+    """True when a sentence purely states that an item is absent from the evidence."""
+    s = (sentence or "").strip()
+    if not s or _NUMERIC_REF.search(s):
+        return False
+    return bool(re.search(
+        r"(?:\bnot\s+(?:specified|mentioned|provided|stated|included|found|disclosed|available|addressed|covered)\b"
+        r"[^.!?\n]{0,80}\b(?:evidence|document|documents|passage|passages|text|context|source|sources)\b"
+        r"|\b(?:evidence|document|documents|passage|passages|context)\s+(?:does|do)\s+not\s+"
+        r"(?:specify|mention|provide|state|include|contain|address|cover)\b)",
+        s,
+        re.I,
+    ))
+
+
+def _norm_filename_token(name: str) -> str:
+    return re.sub(r"\s+\.", ".", re.sub(r"\s+", " ", str(name or ""))).strip().lower()
 
 
 def _is_structural_fragment(sentence: str) -> bool:
@@ -531,15 +550,15 @@ def validate_citation_references(
     valid = sorted({n for n in refs if 1 <= n <= source_count})
     labels = source_labels or []
     # Catch explicit filename-style citations that name a source not in the evidence.
-    known = {str(x).lower() for x in labels if x}
+    known = {_norm_filename_token(x) for x in labels if x}
     filename_cites = re.findall(
         r"(?:\[|\()([^\]\()\n]+\.(?:pdf|docx?|txt|md|xlsx?|pptx?|csv|html?))(?:,|\]|\))",
         answer, flags=re.I)
     unknown_labels = sorted({
         name.strip() for name in filename_cites
-        if name.strip().lower() not in known
+        if _norm_filename_token(name) not in known
         and not any(
-            re.search(rf"(?<![A-Za-z0-9_]){re.escape(k)}(?![A-Za-z0-9_])", name.strip().lower())
+            re.search(rf"(?<![A-Za-z0-9_]){re.escape(k)}(?![A-Za-z0-9_])", _norm_filename_token(name))
             for k in known if len(k) >= 4
         )
     })
@@ -586,14 +605,16 @@ def validate_citation_references(
         target_sentences = []
     else:
         target_sentences = _sentences(answer)
+    present = bool(refs)
     factual = [s for s in target_sentences
-               if _content_words(s) >= 3 and not _is_structural_fragment(s)]
+               if _content_words(s) >= 3
+               and not _is_structural_fragment(s)
+               and not (present and _is_absence_disclaimer(s))]
     uncited = [s[:120] for s in factual if not _NUMERIC_REF.search(s)]
     if allow_uncited_general and source_count == 0:
         coverage = 1.0
     else:
         coverage = round(1 - (len(uncited) / len(factual)), 3) if factual else 0.0
-    present = bool(refs)
     prose_without_cites = _BRACKET_SEGMENT.sub(" ", answer)
     has_substantive_text = bool(re.search(r"[A-Za-z0-9]{2,}", prose_without_cites))
     if allow_uncited_general and source_count == 0:
