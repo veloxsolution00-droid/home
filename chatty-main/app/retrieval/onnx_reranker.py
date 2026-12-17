@@ -135,6 +135,34 @@ def _load_onnx_reranker(model_dir: str | Path):
         return _session, _tokenizer
 
 
+def verify_readiness(model_dir: str | Path, *, initialize: bool = True) -> dict:
+    """Verify ONNX + tokenizer files exist and optionally initialize the reranker session."""
+    out = {
+        "ready": False,
+        "files_verified": False,
+        "initialized": False,
+        "onnx_file": None,
+        "tokenizer_file": None,
+        "error": None,
+    }
+    try:
+        if not str(model_dir or "").strip():
+            raise RuntimeError("ONNX reranker model directory is not configured.")
+        onnx_file, tok_file = _resolve_model_files(model_dir)
+        if onnx_file.stat().st_size <= 0 or tok_file.stat().st_size <= 0:
+            raise RuntimeError(f"Empty ONNX or tokenizer file under {model_dir}.")
+        out["onnx_file"] = str(onnx_file)
+        out["tokenizer_file"] = str(tok_file)
+        out["files_verified"] = True
+        if initialize:
+            _load_onnx_reranker(model_dir)
+            out["initialized"] = True
+        out["ready"] = bool(out["files_verified"] and (out["initialized"] if initialize else True))
+    except Exception as exc:
+        out["error"] = str(exc)
+    return out
+
+
 def _sigmoid(value: float) -> float:
     try:
         return 1.0 / (1.0 + math.exp(-float(value)))

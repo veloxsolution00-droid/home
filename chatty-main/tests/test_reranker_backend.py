@@ -203,3 +203,46 @@ def test_reranker_pipeline_blending_metadata_boost_and_mismatch_guard(monkeypatc
     monkeypatch.setattr(reranker, "_bge_pair_scores", lambda query, ranked: [0.5])
     with pytest.raises(RuntimeError, match="scores for"):
         reranker.rerank("q", [_chunk("a"), _chunk("b", chunk_id="c2")])
+
+
+def test_onnx_readiness_verifies_files_initialization_and_reports_separately(monkeypatch, tmp_path):
+    import types
+    import app.main as main
+    from app.retrieval import onnx_embedder, onnx_reranker
+
+    # An existing empty directory must NOT count as ready
+    empty_emb = tmp_path / "empty_emb"
+    empty_emb.mkdir()
+    emb_res = onnx_embedder.verify_readiness(empty_emb, initialize=True)
+    assert emb_res["ready"] is False
+    assert emb_res["files_verified"] is False
+    assert emb_res["initialized"] is False
+
+    empty_rerank = tmp_path / "empty_rerank"
+    empty_rerank.mkdir()
+    (empty_rerank / "model_quantized.onnx").write_bytes(b"fake")  # missing tokenizer.json
+    rr_res = onnx_reranker.verify_readiness(empty_rerank, initialize=True)
+    assert rr_res["ready"] is False
+    assert rr_res["files_verified"] is False
+    assert rr_res["initialized"] is False
+
+    # /health reports embedding and reranking readiness separately
+    monkeypatch.setattr(main, "list_docs", lambda: [])
+    monkeypatch.setattr(main, "collection", lambda: types.SimpleNamespace(count=lambda: 0))
+    monkeypatch.setattr(main, "cache_stats", lambda: {"enabled": False, "entries": 0})
+    monkeypatch.setattr(main, "status", lambda: {
+        "available": True,
+        "generation_model_available": True,
+        "embedding_model_available": True,
+        "embedding": {"ready": True, "files_verified": True, "initialized": True, "onnx_file": "emb.onnx", "tokenizer_file": "tok.json", "error": None},
+    })
+    monkeypatch.setattr(main.settings, "reranker_backend", "onnx")
+    monkeypatch.setattr(main.settings, "reranker_model_path", str(empty_rerank))
+    payload = main.health()
+    assert payload["embedding"]["ready"] is True
+    assert payload["embedding"]["files_verified"] is True
+    assert payload["embedding"]["initialized"] is True
+    assert payload["reranking"]["ready"] is False
+    assert payload["reranking"]["files_verified"] is False
+    assert payload["reranking"]["initialized"] is False
+    assert payload["status"] == "degraded"

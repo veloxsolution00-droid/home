@@ -579,11 +579,14 @@ def status():
                 "embedding_model_available": False,
                 "error": str(exc),
             }
-        emb_ok = True
+        emb_readiness = None
         if emb_backend == "onnx":
-            from pathlib import Path as _P
+            from app.retrieval.onnx_embedder import verify_readiness as _verify_emb_onnx
             ep = str(getattr(settings, "embedding_model_path", "") or "").strip()
-            emb_ok = bool(ep and _P(ep).expanduser().exists())
+            emb_readiness = _verify_emb_onnx(ep, initialize=True)
+            emb_ok = bool(emb_readiness["ready"])
+        else:
+            emb_ok = True
         return {
             "available": gen_ok, "backend": "llama_cpp",
             "base_url": base_url,
@@ -591,6 +594,7 @@ def status():
             "generation_model_available": gen_ok,
             "embedding_model": settings.embedding_model,
             "embedding_model_available": emb_ok,
+            "embedding": emb_readiness or {"ready": emb_ok, "active_backend": emb_backend},
         }
     try:
         diag = diagnose_remote_ollama(settings.generation_model)
@@ -598,11 +602,19 @@ def status():
             raise OllamaUnavailableError(diag["warnings"][0])
         names = diag.get("installed_models") or _model_names()
         if emb_backend == "onnx":
-            from pathlib import Path as _P
+            from app.retrieval.onnx_embedder import verify_readiness as _verify_emb_onnx
             ep = str(getattr(settings, "embedding_model_path", "") or "").strip()
-            emb_ok = bool(ep and _P(ep).expanduser().exists())
+            emb_readiness = _verify_emb_onnx(ep, initialize=True)
+            emb_ok = bool(emb_readiness["ready"])
         else:
             emb_ok = _has_model(names, settings.embedding_model)
+            emb_readiness = {
+                "ready": emb_ok,
+                "active_backend": emb_backend,
+                "files_verified": None,
+                "initialized": emb_ok,
+                "error": None if emb_ok else f"Embedding model '{settings.embedding_model}' not found in {emb_backend}.",
+            }
         return {
             "available": True,
             "backend": "ollama",
@@ -613,6 +625,7 @@ def status():
             "generation_model_available": _has_model(names, settings.generation_model),
             "embedding_model": settings.embedding_model,
             "embedding_model_available": emb_ok,
+            "embedding": emb_readiness,
             "model_loaded": diag["model_loaded"],
             "gpu_status": diag["gpu_status"],
             "vram_allocation": {

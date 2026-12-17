@@ -294,8 +294,32 @@ def health():
     except Exception as e:
         cache = {"enabled": None, "error": str(e)}
     o = status()
+    emb_backend = str(getattr(settings, "embedding_backend", "onnx") or "onnx").strip().lower()
+    emb_status = o.get("embedding")
+    if isinstance(emb_status, dict):
+        embedding_health = {
+            "ready": bool(emb_status.get("ready", o.get("embedding_model_available"))),
+            "active_backend": emb_backend,
+            "model": settings.embedding_model,
+            "model_path": str(getattr(settings, "embedding_model_path", "") or "") or None,
+            "files_verified": emb_status.get("files_verified"),
+            "initialized": emb_status.get("initialized"),
+            "onnx_file": emb_status.get("onnx_file"),
+            "tokenizer_file": emb_status.get("tokenizer_file"),
+            "error": emb_status.get("error"),
+        }
+    else:
+        embedding_health = {
+            "ready": bool(o.get("embedding_model_available")),
+            "active_backend": emb_backend,
+            "model": settings.embedding_model,
+            "model_path": str(getattr(settings, "embedding_model_path", "") or "") or None,
+            "files_verified": None,
+            "initialized": bool(o.get("embedding_model_available")),
+            "error": o.get("error"),
+        }
     models_ready = (bool(o.get("generation_model_available"))
-                    and bool(o.get("embedding_model_available")))
+                    and bool(embedding_health["ready"]))
     ocr = local_ocr_status()
     ocr_ready = not ocr["enabled"] or ocr["available"]
     reranker_model_path = str(getattr(settings, "reranker_model_path", "") or "").strip()
@@ -311,15 +335,35 @@ def health():
             st_installed = importlib.util.find_spec("sentence_transformers") is not None
     except Exception:
         st_installed = False
+    resolved_reranker_str = None
+    reranker_init = {"ready": False, "files_verified": False, "initialized": False, "onnx_file": None, "tokenizer_file": None, "error": None}
     if reranker_model_path:
         resolved_reranker = Path(reranker_model_path)
         if not resolved_reranker.is_absolute():
             resolved_reranker = (Path(__file__).resolve().parents[2] / resolved_reranker).resolve()
+        resolved_reranker_str = str(resolved_reranker)
         model_path_exists = resolved_reranker.exists()
     else:
         model_path_exists = True
-    reranker_ready = bool(st_installed and model_path_exists)
+    if reranker_backend == "onnx":
+        if st_installed and reranker_model_path:
+            from app.retrieval.onnx_reranker import verify_readiness as _verify_rerank_onnx
+            reranker_init = _verify_rerank_onnx(resolved_reranker_str, initialize=True)
+            reranker_ready = bool(reranker_init["ready"])
+        else:
+            reranker_ready = False
+    else:
+        reranker_ready = bool(st_installed and model_path_exists)
+        reranker_init = {
+            "ready": reranker_ready,
+            "files_verified": model_path_exists,
+            "initialized": reranker_ready,
+            "onnx_file": None,
+            "tokenizer_file": None,
+            "error": None if reranker_ready else "Reranker backend dependencies or model path unavailable.",
+        }
     reranker_health = {
+        "ready": reranker_ready,
         "available": reranker_ready,
         "active_backend": reranker_backend,
         "onnx_installed": st_installed if reranker_backend == "onnx" else None,
@@ -327,11 +371,17 @@ def health():
         "model": settings.reranker_model,
         "model_path": reranker_model_path or None,
         "model_path_exists": model_path_exists,
+        "files_verified": reranker_init["files_verified"],
+        "initialized": reranker_init["initialized"],
+        "onnx_file": reranker_init["onnx_file"],
+        "tokenizer_file": reranker_init["tokenizer_file"],
+        "error": reranker_init["error"],
     }
     healthy = (bool(o.get("available")) and models_ready and db_health["available"]
                and metadata_health["available"] and ocr_ready and reranker_ready)
     return {"status": "ok" if healthy else "degraded",
-            "ollama": o, "models_ready": models_ready, "ocr": ocr, "reranker": reranker_health,
+            "ollama": o, "models_ready": models_ready, "ocr": ocr,
+            "embedding": embedding_health, "reranking": reranker_health, "reranker": reranker_health,
             "chromadb": db_health, "metadata": metadata_health,
             "documents": document_count,
             "cache": cache,

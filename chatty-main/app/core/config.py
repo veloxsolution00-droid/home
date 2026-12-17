@@ -601,10 +601,22 @@ class Settings(BaseSettings):
         self.verification_mode = str(self.verification_mode or "selective").strip().lower()
         if self.verification_mode not in {"off", "selective", "always"}:
             raise ValueError("VERIFICATION_MODE must be off, selective, or always.")
+        if self.verify_answers is not None:
+            self.verification_mode = "always" if bool(self.verify_answers) else "off"
         self.ingestion_workers = max(1, min(int(self.ingestion_workers or 2), max(2, cpu_cap // 2)))
         thread_str = str(self.onnx_threads)
         for env_key in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
             os.environ.setdefault(env_key, thread_str)
+
+
+def resolve_verification_mode(cfg: "Settings | None" = None) -> str:
+    """Return the single authoritative verification mode ('off', 'selective', or 'always')."""
+    target = settings if cfg is None else cfg
+    legacy = getattr(target, "verify_answers", None)
+    if legacy is not None:
+        return "always" if bool(legacy) else "off"
+    mode = str(getattr(target, "verification_mode", "selective") or "selective").strip().lower()
+    return mode if mode in {"off", "selective", "always"} else "selective"
 
 
 settings = Settings()

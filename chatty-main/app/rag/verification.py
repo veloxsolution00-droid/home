@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from app.core.config import settings
+from app.core.config import resolve_verification_mode, settings
 from app.rag.answer_validator import strip_non_claim_numeric_labels, validate_numeric_claims
 from app.rag.citations import _sentences
 
@@ -107,7 +107,7 @@ def verify_claims(
 ) -> bool:
     """Verify that every factual claim is answered by its own cited passages."""
     if enabled is None:
-        enabled = settings.verify_answers
+        enabled = resolve_verification_mode(settings) != "off"
     if not enabled:
         return True
 

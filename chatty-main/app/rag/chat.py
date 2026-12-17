@@ -6,7 +6,7 @@ import logging
 import copy
 import time
 from contextvars import ContextVar
-from app.core.config import settings
+from app.core.config import resolve_verification_mode, settings
 from app.core.document_scope import resolve_scope
 from app.retrieval.store import search
 from app.retrieval.ollama import generate, embed_query
@@ -2061,12 +2061,8 @@ def _verify_answer(question, evidence, draft, diagnostics=None):
 
 
 def _verification_mode() -> str:
-    """Resolve the new mode while honoring the legacy VERIFY_ANSWERS switch."""
-    legacy = getattr(settings, "verify_answers", None)
-    if legacy is not None:
-        return "always" if bool(legacy) else "off"
-    mode = str(getattr(settings, "verification_mode", "selective") or "selective").lower()
-    return mode if mode in {"off", "selective", "always"} else "selective"
+    """Resolve the single authoritative verification mode from config."""
+    return resolve_verification_mode(settings)
 
 
 def _should_run_llm_verification(question, task_type, evidence, draft, hits,
@@ -2470,7 +2466,6 @@ def _answer_cache_config(response_mode="normal", max_tokens=None, scope_mode="co
         "generation_model": settings.generation_model,
         "verification_mode": _verification_mode(),
         "temperature": settings.temperature,
-        "verify_answers": settings.verify_answers,
         "prompt_version": "grounded-citations-conflicts-v30-anchor-compare",
     }
     if response_mode and str(response_mode).lower() not in ("normal", "none"):
