@@ -27,7 +27,8 @@ from app.rag.answer_validator import (validate_answer as validate_citation_refer
                                        validate_numeric_claims)
 from app.rag.citations import (cite_verbatim_urls, cite_supported_uncited_sentences,
                                realign_numeric_citations, realign_entity_citations,
-                               normalize_citation_punctuation, _sentences)
+                               normalize_citation_punctuation, _sentences,
+                               _is_absence_disclaimer)
 from app.rag.sufficiency import assess_evidence_sufficiency, _content_terms as _sufficiency_content_terms
 from app.reasoning.conflict_resolver import inspect_conflicts
 from app.rag.planner import correct_query_from_vocabulary
@@ -703,6 +704,56 @@ def _extractive_recovery_from_evidence(question: str, draft: str, hits: list[dic
     return f"{excerpt.rstrip('.!?')} [{source_number}]."
 
 
+def _partial_clause_extractive_recovery(question: str, hits: list[dict], evidence: str) -> str | None:
+    """Recover a covered sub-clause when a separate sub-clause holds missing anchors."""
+    q_clean = re.sub(r"\b[A-Za-z0-9_.-]+(?:\s+[A-Za-z0-9_.()-]+)*\.(?:pdf|docx?|txt|csv|xlsx?|pptx?|md|html?|rtf)\b", " ", question or "", flags=re.I)
+    q_clean = re.sub(r"^\s*(?:in|from|for|according\s+to|regarding)\b[\s,]+", "", q_clean, flags=re.I)
+    clauses = [
+        c.strip(" ,?;.")
+        for c in re.split(r"\s+(?:and|&)\s+(?=(?:what|which|who|when|where|how)\b)|\s*;\s*|\?\s+", q_clean, flags=re.I)
+        if len(c.strip()) >= 8
+    ]
+    if len(clauses) < 2:
+        return None
+    stop = _ANCHOR_STOP | _ANCHOR_GENERIC | {"exact", "minimum", "required", "option", "options", "details", "available", "specified", "spec", "specs", "specification", "specifications"}
+    recovered_parts: list[str] = []
+    missing_clause = False
+    for clause in clauses:
+        acrs = set(re.findall(r"\b[A-Z]{2,8}\b", clause)) - {"THE", "AND", "FOR", "PDF"}
+        if any(not re.search(rf"\b{re.escape(a)}\b", evidence or "", re.I) for a in acrs):
+            missing_clause = True
+            continue
+        c_terms = {
+            t.casefold().rstrip("s") for t in re.findall(r"[A-Za-z][A-Za-z'-]{3,}", clause)
+            if t.casefold().rstrip("s") not in stop and t.casefold() not in stop
+        }
+        if not c_terms:
+            continue
+        best = None
+        for src_num, hit in enumerate(hits, 1):
+            raw_text = re.sub(r"\[Document:[^\n]+\]\s*", "", _hit_text(hit))
+            for line in re.split(r"\n+|(?<=[.!?])\s+", raw_text):
+                line = re.sub(r"\s+", " ", line).strip(" \u2022\u203a-\u2014")
+                if len(line) < 12 or len(line) > 220 or line.count("|") >= 2:
+                    continue
+                l_terms = {t.casefold().rstrip("s") for t in re.findall(r"[A-Za-z][A-Za-z'-]{3,}", line)}
+                ov = c_terms & l_terms
+                if not ov or not any(len(w) >= 5 for w in ov):
+                    continue
+                score = (len(ov) / len(c_terms), len(ov), -len(line))
+                if best is None or score > best[0]:
+                    best = (score, src_num, line)
+        if best and best[0][0] >= 0.4:
+            _, src_num, line = best
+            recovered_parts.append(f"{line.rstrip('.!?')} [{src_num}].")
+        else:
+            missing_clause = True
+    if not recovered_parts or not missing_clause:
+        return None
+    recovered_parts.append("The remaining requested details are not mentioned in the provided evidence.")
+    return " ".join(recovered_parts)
+
+
 def _extractive_answer_for_question(question: str, hits: list[dict]) -> str | None:
     """Return one exact evidence sentence only when it strongly matches the query."""
     stop = _ANCHOR_STOP | {
@@ -874,13 +925,7 @@ def _drop_unsupported_sentences(text: str, hits: list[dict]) -> str:
         content = _content_terms(sentence)
         refs = [ref for ref in _cited_references(sentence) if 1 <= ref <= len(hits)]
         if not refs:
-            if re.search(
-                r"\bnot\s+(?:specified|mentioned|provided|stated|included|found|disclosed|available)\b"
-                r"|\b(?:evidence|document|documents|passage|passages)\s+(?:does|do)\s+not\s+"
-                r"(?:specify|mention|provide|state|include|contain)\b",
-                sentence,
-                re.I,
-            ) and any(_cited_references(s) for s in sentences):
+            if _is_absence_disclaimer(sentence) and any(_cited_references(s) for s in sentences):
                 kept.append(sentence)
                 continue
             # A sentence with a substantive claim or unreferenced numeric figure
@@ -1038,16 +1083,25 @@ def _repair_polarity_contradictions(question: str, text: str, hits: list[dict]) 
         return text
     repaired: list[str] = []
     drop_exclusive_echo = False
+    contrasted_terms: set[str] = set()
     for sent in sentences:
         refs = [r for r in _cited_references(sent) if 1 <= r <= len(hits)]
         if not refs and len(hits) == 1:
             refs = [1]
-        if drop_exclusive_echo and re.search(
-            r"\b(?:primary\s+method|only\s+method|only\s+through|exclusively\s+(?:uses?|rel(?:y|ies)|through)|solely\s+through)\b",
-            sent,
-            re.I,
-        ):
-            continue
+        if drop_exclusive_echo:
+            sent_terms = {t.casefold() for t in re.findall(r"[A-Za-z0-9]{4,}", sent)}
+            has_neg_contrast = bool(re.search(r"\b(?:rather\s+than|instead\s+of|without|not\s+(?:exclusively|solely))\b", sent, re.I))
+            is_speculative_tail = bool(
+                re.match(r"^(?:Therefore|Thus|Hence|Consequently|As\s+a\s+result|This\s+(?:indicates|suggests|means|shows))\b", sent, re.I)
+                and (contrasted_terms & sent_terms)
+                and not has_neg_contrast
+            )
+            if is_speculative_tail or re.search(
+                r"\b(?:primary\s+method|only\s+method|only\s+through|exclusively\s+(?:uses?|rel(?:y|ies)|through)|solely\s+through)\b",
+                sent,
+                re.I,
+            ):
+                continue
 
         # 1. False-premise mirror check: draft echoes "relies exclusively on X" when cited passage says "rather than X"
         ex_m = _EXCLUSIVE_PREMISE_RE.search(sent)
@@ -1067,33 +1121,51 @@ def _repair_polarity_contradictions(question: str, text: str, hits: list[dict]) 
             if matched_contrast:
                 r_num, clause = matched_contrast
                 repaired.append(f"That premise is incorrect: the cited passage states {clause} [{r_num}].")
+                contrasted_terms.update(ex_terms)
                 drop_exclusive_echo = True
                 continue
 
-        # 2. Roadmap / "not yet available" inversion check: draft claims "X is already available/released"
-        if refs and _AFFIRMATIVE_AVAIL_RE.search(sent) and not _NEGATION_WORD_RE.search(sent):
-            subj_m = re.match(r"^(?:The\s+)?([A-Za-z0-9&/\- ]{3,50}?)\s+(?:is|are)\s+", sent, re.I)
-            subj = subj_m.group(1).strip() if subj_m else ""
-            subj_terms = [t.casefold() for t in re.findall(r"[A-Za-z0-9]{3,}", subj)]
-            repaired_roadmap = None
-            for r in refs:
-                ht = _hit_text(hits[r - 1])
-                rm = _ROADMAP_NEG_RE.search(ht)
-                if not rm:
-                    continue
-                if subj_terms:
-                    # Subject must appear in the same roadmap/not-yet window (preceded by or near it)
+        # 2. Roadmap / "not yet available" inversion check: inspect the clause containing "is/are (already) available/released"
+        avail_m = _AFFIRMATIVE_AVAIL_RE.search(sent) if refs else None
+        if avail_m:
+            prefix = sent[:avail_m.start()]
+            sep_m = None
+            for m in re.finditer(
+                r"(?:,\s*(?:as|while|whereas|and|but|since|because)\b|\s+(?:as|while|whereas|and|but|since|because)\s+|;\s*)",
+                prefix,
+                re.I,
+            ):
+                sep_m = m
+            clause_start = sep_m.end() if sep_m else 0
+            if not _NEGATION_WORD_RE.search(sent[clause_start:avail_m.end()]):
+                subj = re.sub(r"^(?:the|an?)\s+", "", sent[clause_start:avail_m.start()].strip(" ,;:"), flags=re.I)
+                subj_terms = [t.casefold() for t in re.findall(r"[A-Za-z0-9]{3,}", subj)]
+                repaired_roadmap = None
+                for r in refs:
+                    ht = _hit_text(hits[r - 1])
+                    rm = _ROADMAP_NEG_RE.search(ht)
+                    if not rm or not subj_terms:
+                        continue
                     win_start = max(0, rm.start() - 120)
                     win = ht[win_start:rm.end() + 350].casefold()
                     if all(t in win for t in subj_terms[:2]):
-                        repaired_roadmap = (
+                        prefix_keep = sent[:sep_m.start()].strip(" ,;") if sep_m else ""
+                        roadmap_line = (
                             f"{subj} is not yet available in the current release; "
                             f"the passage lists it on the near-term roadmap [{r}]."
                         )
+                        if prefix_keep:
+                            prefix_cited = _cite_generated_answer(prefix_keep.rstrip(".!?") + ".", hits)
+                            if not _cited_references(prefix_cited):
+                                fallback_refs = [x for x in refs if x != r] or [r]
+                                prefix_cited = f"{prefix_keep.rstrip('.!?')} [{', '.join(map(str, fallback_refs))}]."
+                            repaired_roadmap = f"{prefix_cited} {roadmap_line}"
+                        else:
+                            repaired_roadmap = roadmap_line
                         break
-            if repaired_roadmap:
-                repaired.append(repaired_roadmap)
-                continue
+                if repaired_roadmap:
+                    repaired.append(repaired_roadmap)
+                    continue
 
         repaired.append(sent)
     return " ".join(repaired)
@@ -1733,7 +1805,13 @@ def _needs_context_resolution(question):
     # Pronoun-led fragments are contextual; complete noun-led questions are not.
     if re.match(r"^(?:and\s+)?(?:he|she|they|it|them|him|her|his|hers|their|its)\b", q):
         return True
-    return len(q.split()) <= 3 and bool(re.match(r"^(?:and|why|how|when|where|who|what)\b", q))
+    if len(q.split()) <= 5 and re.match(r"^and\b", q):
+        return True
+    if len(q.split()) == 1 and re.match(r"^(?:why|how|when|where|who|what)\??$", q):
+        return True
+    return len(q.split()) <= 3 and bool(
+        re.match(r"^(?:why|how|when|where|who|what)\s+(?:else|now|then|so|next|more|again|not)\b", q)
+    )
 
 
 def _resolve_followup(question, history):
@@ -3809,7 +3887,7 @@ def _answer_one_impl(question, indexed, owner_id, doc_types=None, response_mode=
             f"{dynamic_doc_note}"
             f"{local_conflict_note}"
             f"QUESTION: {normalized}\n<EVIDENCE>\n{evidence_text}\n</EVIDENCE>\n"
-            f"Use ONLY the EVIDENCE inside <EVIDENCE>; prioritize [1] when it directly answers QUESTION. Answer every supported part (including differently worded equivalents).{premise_cue}\nANSWER:"
+            f"Use ONLY the EVIDENCE inside <EVIDENCE>; prioritize [1] when it directly answers QUESTION. Answer every part that the EVIDENCE supports (including differently worded equivalents).{premise_cue}\nANSWER:"
         )
 
     required_doc_coverage = is_multi_doc_compare or is_broad_overview_compare
@@ -3942,8 +4020,13 @@ def _answer_one_impl(question, indexed, owner_id, doc_types=None, response_mode=
 
     # Only run extractive recovery when the LLM produced a pure refusal (never overwrite a partial answer)
     # and all salient question anchors are actually present in retrieved evidence.
-    if (generation_abstention or _classify_draft(generation_text) == "refusal") and not _has_unmatched_question_anchor(normalized, evidence):
-        extractive_text = _extractive_recovery_from_evidence(normalized, generation_text, hits)
+    if generation_abstention or _classify_draft(generation_text) == "refusal":
+        if not _has_unmatched_question_anchor(normalized, evidence):
+            extractive_text = _extractive_recovery_from_evidence(normalized, generation_text, hits)
+        elif sufficiency.get("state") == "partially_sufficient":
+            extractive_text = _partial_clause_extractive_recovery(normalized, hits, evidence)
+        else:
+            extractive_text = None
     else:
         extractive_text = None
     if extractive_text:
@@ -4126,6 +4209,28 @@ def _answer_one_impl(question, indexed, owner_id, doc_types=None, response_mode=
         )
 
     abstained = selected is None and not substantive
+    if (
+        not abstained
+        and sufficiency.get("state") == "partially_sufficient"
+        and _has_unmatched_question_anchor(normalized, evidence)
+        and (
+            (selected is not None and _denies_question_topic(selected["text"])
+             and all(_denies_question_topic(s) or _refusal_only_sentence(s)
+                     for s in _SENTENCE_SPLIT.split(selected["text"]) if s.strip()))
+            or (selected is None and any(_denies_question_topic(c["text"]) for c in substantive))
+        )
+    ):
+        partial_rec = _partial_clause_extractive_recovery(normalized, hits, evidence)
+        partial_cite = validate_citation_references(partial_rec, len(hits), source_labels) if partial_rec else {}
+        if partial_rec and partial_cite.get("references_valid"):
+            selected = {
+                "stage": "partial_clause_recovery",
+                "text": partial_rec,
+                "validation": partial_cite,
+                "abstention": False,
+            }
+            retrieval["selected_draft"] = "partial_clause_recovery"
+            retrieval["partial_clause_recovery"] = True
     # Do not spend another Ollama call verifying an answer whose citations are
     # already invalid. First classify abstentions and citation-format failures;
     # only citation-valid drafts proceed to semantic support verification.

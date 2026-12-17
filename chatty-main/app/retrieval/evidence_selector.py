@@ -57,6 +57,7 @@ ACRONYM_PHRASES: dict[str, tuple[str, ...]] = {
     "xdr": ("extended detection and response",),
     "mdm": ("mobile device management",),
     "dlp": ("data loss prevention",),
+    "os": ("operating system", "operating systems"),
     "saas": ("software as a service",),
     "paas": ("platform as a service",),
     "iaas": ("infrastructure as a service",),
@@ -178,6 +179,24 @@ def select_evidence(requirement: str, hits: list[dict], max_chunks: int = 5,
                 if round_idx >= len(by_doc[d]):
                     continue
                 cand = by_doc[d][round_idx]
+                if (
+                    quota >= 2
+                    and round_idx == quota - 1
+                    and not any(
+                        _doc_key(old) == d and int((old.get("metadata") or {}).get("page_number") or 0) == 1
+                        for old in selected
+                    )
+                ):
+                    p1_cand = next(
+                        (
+                            c for c in by_doc[d][round_idx:]
+                            if int((c.get("metadata") or {}).get("page_number") or 0) == 1
+                            and c["_base"] >= 0.25 * by_doc[d][0]["_base"]
+                        ),
+                        None,
+                    )
+                    if p1_cand is not None:
+                        cand = p1_cand
                 text = cand.get("text", "")
                 key = cand.get("id") or ((cand.get("metadata") or {}).get("document_id"), text)
                 if key in selected_ids or len(text) > max_chars or chars + len(text) > max_chars:

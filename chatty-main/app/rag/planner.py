@@ -574,9 +574,22 @@ def correct_query_from_vocabulary(question: str, vocabulary: list[str], cutoff: 
         low = token.lower()
         # Never fuzz identifiers, numbers, acronyms or short/common words. Keep
         # punctuation and original token boundaries.
-        if (len(low) < 5 or not token.isalpha()
+        if (len(low) < 4 or not token.isalpha()
                 or low in stop or low in vocab):
             return token
+        capitalised = token[0].isupper() and not token.isupper()
+        # Short 4-letter OOV tokens (e.g. misspelled acronyms like "xder" -> "xdr")
+        # allow a single-char edit against 3-4 letter vocabulary terms.
+        if len(low) == 4:
+            short_vocab = {v for v in vocab if 3 <= len(v) <= 5}
+            matches = get_close_matches(low, short_vocab, n=2, cutoff=0.75)
+            if not matches or abs(len(low) - len(matches[0])) > 1:
+                return token
+            if len(matches) > 1 and matches[1] not in matches[0]:
+                from difflib import SequenceMatcher
+                if SequenceMatcher(None, low, matches[0]).ratio() - SequenceMatcher(None, low, matches[1]).ratio() < 0.04:
+                    return token
+            return matches[0].capitalize() if capitalised else matches[0]
         # Capitalised tokens are usually proper nouns. Correct them too, allowing
         # 2-char omissions/transpositions on longer words (>= 6 chars).
         capitalised = token[0].isupper() and not token.isupper()

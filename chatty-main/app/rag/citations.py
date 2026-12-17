@@ -20,7 +20,7 @@ _FILENAME_EXT = re.compile(
 )
 _INITIAL = re.compile(r"\b[A-Za-z]\.")
 _ABBREVIATION = re.compile(
-    r"\b(?:Mr|Ms|Mrs|Dr|Prof|Ph|Inc|Ltd|Corp|Co|vs|Rs|No|Fig|Eq|Sec|Ch|Vol|St|Sr|Jr|etc|al|Jan|Feb|Mar|Apr|Aug|Sept?|Oct|Nov|Dec|e\.g|i\.e|U\.S|U\.K|U\.S\.A)\.",
+    r"\b(?:Mr|Ms|Mrs|Dr|Prof|Ph|Inc|Ltd|Pvt|Corp|Co|vs|Rs|No|Fig|Eq|Sec|Ch|Vol|St|Sr|Jr|etc|al|Jan|Feb|Mar|Apr|Aug|Sept?|Oct|Nov|Dec|e\.g|i\.e|U\.S|U\.K|U\.S\.A)\.",
     re.I,
 )
 _LIST_ENUM_DOT = re.compile(r"(?:(?<=^)|(?<=[\s:]))\d{1,2}\.(?=\s+[A-Za-z\"'(])", re.M)
@@ -47,9 +47,10 @@ def _is_absence_disclaimer(sentence: str) -> bool:
         return False
     return bool(re.search(
         r"(?:\bnot\s+(?:specified|mentioned|provided|stated|included|found|disclosed|available|addressed|covered)\b"
-        r"[^.!?\n]{0,80}\b(?:evidence|document|documents|passage|passages|text|context|source|sources)\b"
+        r"[^.!?\n]{0,90}\b(?:in|from)\s+(?:the\s+)?(?:provided|retrieved|uploaded|given)?\s*(?:evidence|document|documents|passage|passages|text|context|source|sources|data)\b"
         r"|\b(?:evidence|document|documents|passage|passages|context)\s+(?:does|do)\s+not\s+"
-        r"(?:specify|mention|provide|state|include|contain|address|cover)\b)",
+        r"(?:specify|mention|provide|state|include|contain|address|cover)\b"
+        r"|\bno\s+(?:direct\s+)?(?:answer|comparison|information|details?)\s+(?:can\s+be|are|is)\s+(?:directly\s+)?(?:supported|available|found|provided)\b)",
         s,
         re.I,
     ))
@@ -86,7 +87,7 @@ def _sentences(text: str) -> list[str]:
         return key
 
     masked = _BRACKET_SEGMENT.sub(stash, text)
-    masked = re.sub(r"(?:^|(?<=[\s\"'(]))[A-Za-z0-9][A-Za-z0-9 _().-]{1,120}\.(?:pdf|docx?|txt|csv|xlsx?|md)\b", stash, masked, flags=re.I)
+    masked = re.sub(r"(?:^|(?<=[\s\"'(]))[A-Za-z0-9](?:(?!\.\s)[A-Za-z0-9 _().-]){1,120}\.(?:pdf|docx?|txt|csv|xlsx?|md)\b", stash, masked, flags=re.I)
 
     def stash_url(match):
         value = match.group(0)

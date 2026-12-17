@@ -31,6 +31,7 @@ def answer_instructions(intent: str) -> str:
     if intent == "factual":
         return (
             "Answer directly, concisely (1-3 sentences when straightforward), and completely, preserving negations "
-            "and original meaning; correct any false premise from QUESTION explicitly, and never use outside knowledge."
+            "and original meaning; when the evidence gives a timeline, duration, or requirement in closely equivalent wording, "
+            "report that fact directly instead of claiming it is missing; correct any false premise from QUESTION explicitly, and never use outside knowledge."
         )
     return task_guidance(intent)

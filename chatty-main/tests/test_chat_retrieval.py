@@ -423,8 +423,22 @@ def test_standalone_question_is_not_rewritten_by_history(monkeypatch):
         {"role": "user", "content": "Who is Dracula?"},
         {"role": "assistant", "content": "A character in the uploaded book."},
     ]
+    assert chat._needs_context_resolution("Who is Bram Stoker?") is False
+    assert chat._needs_context_resolution("Who is Dracula?") is False
+    assert chat._needs_context_resolution("what is nips") is False
+    assert chat._needs_context_resolution("Why?") is True
+    assert chat._needs_context_resolution("And cost?") is True
+    assert chat._needs_context_resolution("What else?") is True
     assert chat._resolve_followup("Who is Bram Stoker?", history) == "Who is Bram Stoker?"
     assert chat._resolve_followup("Who is Dracula?", history) == "Who is Dracula?"
+    assert chat._resolve_followup("what is nips", history) == "what is nips"
+
+
+def test_correct_query_from_vocabulary_fixes_4char_oov_acronym_typo():
+    from app.rag.planner import correct_query_from_vocabulary
+
+    assert correct_query_from_vocabulary("what is xder", ["xdr", "siem", "soar"]) == "what is xdr"
+    assert correct_query_from_vocabulary("what is siem", ["xdr", "siem", "soar"]) == "what is siem"
 
 
 def test_elliptical_followup_still_uses_context(monkeypatch):
