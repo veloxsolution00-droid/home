@@ -22,7 +22,7 @@ from app.rag.planner import (
     SOURCE_MODE_MIXED,
 )
 from app.question.context_resolver import clean_history as _ctx_clean_history, history_referenced_documents
-from app.reasoning.calculator import direct_calculation, apply_evidence_calculation_plan
+from app.reasoning.calculator import direct_calculation, apply_evidence_calculation_plan, is_independent_arithmetic
 from app.rag.answer_validator import (validate_answer as validate_citation_references,
                                        validate_numeric_claims)
 from app.rag.citations import (cite_verbatim_urls, cite_supported_uncited_sentences,
@@ -2157,7 +2157,7 @@ def _answer_general_knowledge_impl(
         })
 
     normalized = normalize_question(question)
-    if classify_question(normalized) == "calculation":
+    if classify_question(normalized) == "calculation" and is_independent_arithmetic(normalized):
         direct = direct_calculation(normalized)
         if direct is not None:
             res = _direct_calculation_result(question, direct)
@@ -2823,7 +2823,21 @@ def _answer_one_impl(question, indexed, owner_id, doc_types=None, response_mode=
         vocabulary = []
     misspelled = None
     if vocabulary:
-        corrected = correct_query_from_vocabulary(normalized, vocabulary, cutoff=0.86)
+        try:
+            doc_acronyms = {
+                acr
+                for d in list_docs(owner_id)
+                for acr in re.findall(r"\b[A-Z]{2,8}\b", str(d.get("filename") or ""))
+                if (d.get("document_id") in indexed if indexed else True)
+            }
+        except Exception:
+            doc_acronyms = set()
+        try:
+            corrected = correct_query_from_vocabulary(
+                normalized, vocabulary, cutoff=0.86, priority_terms=doc_acronyms
+            )
+        except TypeError:
+            corrected = correct_query_from_vocabulary(normalized, vocabulary, cutoff=0.86)
         if corrected and corrected.strip().casefold() != normalized.strip().casefold():
             misspelled = normalized
             normalized = corrected
@@ -2850,7 +2864,11 @@ def _answer_one_impl(question, indexed, owner_id, doc_types=None, response_mode=
     retrieval_params = _get_retrieval_params(task_type, question_analysis, normalized)
     # Explicit arithmetic supplied by the user can be evaluated deterministically;
     # it is intentionally not cached as a document-grounded answer.
-    direct_result = direct_calculation(normalized) if task_type == "calculation" else None
+    direct_result = (
+        direct_calculation(normalized)
+        if (task_type == "calculation" and is_independent_arithmetic(normalized))
+        else None
+    )
     if direct_result is not None:
         return _direct_calculation_result(question, direct_result)
 
@@ -5033,8 +5051,12 @@ def _answer_impl(question, owner_id="local", history=None, scope_mode="collectio
                  for doc in documents}
     if not indexed:
         # Deterministic arithmetic does not depend on documents.
-        direct_result = (direct_calculation(normalize_question(question))
-                         if len(split_questions(question)) == 1 else None)
+        norm_q = normalize_question(question)
+        direct_result = (
+            direct_calculation(norm_q)
+            if (len(split_questions(question)) == 1 and is_independent_arithmetic(norm_q))
+            else None
+        )
         if direct_result is not None:
             result = _direct_calculation_result(question, direct_result)
             result["retrieval"] = {"indexed_documents": 0, "candidate_chunks": 0,

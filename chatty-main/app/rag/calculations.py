@@ -40,25 +40,67 @@ def evaluate_expression(expression: str) -> float:
 _YEAR_OR_DATE = re.compile(r"^(?:19|20)\d{2}-(?:\d{1,2}(?:-\d{1,2})?|\d{4})$")
 
 
-def direct_calculation(question: str) -> dict | None:
-    """Calculate only explicit expressions or simple 'X percent of Y' questions."""
+_DOC_DEP_CALC_RE = re.compile(
+    r"\.[A-Za-z0-9]{2,5}\b"
+    r"|\b(?:document|documents|doc|docs|file|files|report|reports|pdf|datasheet|contract|"
+    r"policy|manual|page|pages|section|sections|table|tables|chart|figure|appendix|chapter|"
+    r"clause|uploaded|source|sources|passage|passages|excerpt|text)\b"
+    r"|\b(?:according\s+to|based\s+on|per\s+the|in\s+the|from\s+the|if\s+|when\s+|where\s+|"
+    r"assuming|given\s+that|plus\s+the|minus\s+the|compare|versus|vs\.?)\b",
+    re.I,
+)
+_ARITHMETIC_SCAFFOLDING = frozenset({
+    "what", "is", "are", "was", "were", "calculate", "compute", "evaluate", "find",
+    "solve", "determine", "get", "give", "tell", "me", "the", "a", "an", "value",
+    "result", "answer", "total", "sum", "of", "please", "can", "could", "would",
+    "you", "equal", "equals", "to", "how", "much", "many",
+})
+_PCT_EXPR_RE = re.compile(r"(?i)(-?\d+(?:\.\d+)?)\s*%\s+of\s+(-?\d+(?:\.\d+)?)")
+_MATH_EXPR_RE = re.compile(r"(?<![\w.:/-])\d+(?:\.\d+)?(?:\s*[+*/%()-]\s*\d+(?:\.\d+)?)+(?![\w.:/-])")
+
+
+def is_independent_arithmetic(question: str, matched_span: tuple[int, int] | None = None) -> bool:
+    """True when question is self-contained arithmetic without document refs or trailing domain operands."""
     q = (question or "").strip()
-    pct = re.search(r"(?i)(-?\d+(?:\.\d+)?)\s*%\s+of\s+(-?\d+(?:\.\d+)?)", q)
+    if not q or _DOC_DEP_CALC_RE.search(q):
+        return False
+    if matched_span is None:
+        m = _PCT_EXPR_RE.search(q) or _MATH_EXPR_RE.search(q)
+        if not m:
+            return False
+        matched_span = m.span()
+    before = [t.lower() for t in re.findall(r"[A-Za-z0-9_]+", q[:matched_span[0]])]
+    after = [t.lower() for t in re.findall(r"[A-Za-z0-9_]+", q[matched_span[1]:])]
+    # Any trailing non-scaffolding token (e.g. "units", "fee", "surcharge") signals document/unit context.
+    if any(t not in _ARITHMETIC_SCAFFOLDING for t in after):
+        return False
+    # Leading tokens may be any short imperative/question phrasing (even unseen verbs like "simplify"),
+    # provided there are no long multi-word non-scaffolding topic nouns.
+    non_scaffold_before = [t for t in before if t not in _ARITHMETIC_SCAFFOLDING]
+    return len(non_scaffold_before) <= 2
+
+
+def direct_calculation(question: str) -> dict | None:
+    """Calculate only independent explicit expressions or simple 'X percent of Y' questions."""
+    q = (question or "").strip()
+    pct = _PCT_EXPR_RE.search(q)
     if pct:
+        if not is_independent_arithmetic(q, pct.span()):
+            return None
         rate, base = map(float, pct.groups())
         return {"expression": f"({rate} / 100) * {base}", "result": (rate / 100) * base, "kind": "percentage"}
-    # Require a calculation cue and an explicit arithmetic expression, preventing
-    # accidental evaluation of document identifiers or dates.
-    if not re.search(r"(?i)\b(calculate|compute|what is|evaluate)\b", q):
-        return None
     # Do not start or end a match inside an identifier, date, path, or version.
     # The earlier lookbehind only excluded word characters, so "INV-2026-42"
     # could be read as "2026-42".
-    match = re.search(r"(?<![\w.:/-])\d+(?:\.\d+)?(?:\s*[+*/%()-]\s*\d+(?:\.\d+)?)+(?![\w.:/-])", q)
-    if not match:
+    match = _MATH_EXPR_RE.search(q)
+    if not match or not is_independent_arithmetic(q, match.span()):
         return None
     expr = match.group(0)
     if _YEAR_OR_DATE.match(expr.strip()):
+        return None
+    # For hyphen subtraction without spaces (e.g. "2024-2025"), require an explicit calculation cue;
+    # explicit operators (+, *, /, %, **) or spaced subtraction work with any phrasing.
+    if "-" in expr and not re.search(r"[+*/%()]|\s-\s", expr) and not re.search(r"(?i)\b(calculate|compute|what is|evaluate|simplify|solve|subtract)\b", q):
         return None
     try:
         result = evaluate_expression(expr)

@@ -439,6 +439,15 @@ def test_correct_query_from_vocabulary_fixes_4char_oov_acronym_typo():
 
     assert correct_query_from_vocabulary("what is xder", ["xdr", "siem", "soar"]) == "what is xdr"
     assert correct_query_from_vocabulary("what is siem", ["xdr", "siem", "soar"]) == "what is siem"
+    # Unique 1-char edit for 3-letter OOV acronym ("cdd" -> "ccd"), but never guess when 2+ match
+    assert correct_query_from_vocabulary("what is cdd", ["ccd", "siem", "soar"]) == "what is ccd"
+    assert correct_query_from_vocabulary("what is cdd", ["add", "ccd", "cdp"], priority_terms={"CCD"}) == "what is ccd"
+    assert correct_query_from_vocabulary("what is pxm", ["pam", "pim", "siem"], priority_terms={"PAM", "PIM"}) == "what is pxm"
+    # Long multi-word sentence with multiple typos still corrects across the whole sentence
+    long_q = "What are the benfits of centralzed content distrbution for xder?"
+    assert correct_query_from_vocabulary(
+        long_q, ["benefits", "centralized", "content", "distribution", "xdr"]
+    ) == "What are the benefits of centralized content distribution for xdr?"
 
 
 def test_elliptical_followup_still_uses_context(monkeypatch):

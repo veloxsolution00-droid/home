@@ -1,5 +1,5 @@
 import pytest
-from app.rag.calculations import evaluate_expression, direct_calculation
+from app.rag.calculations import evaluate_expression, direct_calculation, is_independent_arithmetic
 from app.rag.citations import validate_citation_references
 from app.rag.evaluation import reciprocal_rank, recall_at_k, summarize_case_results
 from app.rag.planner import classify_question, query_variants
@@ -16,6 +16,58 @@ def test_direct_calculation_only_uses_explicit_user_values():
     assert direct_calculation("Calculate 12 * 4")['result'] == 48
     assert direct_calculation("What is 15% of 200?")['result'] == 30
     assert direct_calculation("How much budget is allowed?") is None
+
+
+def test_document_dependent_calculations_do_not_take_direct_calculation_path(monkeypatch):
+    import app.rag.chat as chat
+
+    assert is_independent_arithmetic("Calculate 12 * 4") is True
+    assert is_independent_arithmetic("What is 15% of 200?") is True
+    # Unseen / arbitrary phrasing still works for pure math without failing on a fixed verb list
+    assert direct_calculation("Simplify 12 * 4")["result"] == 48
+    assert direct_calculation("Work out 15% of 200")["result"] == 30
+    for doc_q in (
+        "In report.pdf, what is 15% of 200?",
+        "Calculate 12 * 4 according to the uploaded document",
+        "What is 15% of 200 plus the annual fee?",
+        "Compute 10 + 5 from table 2 on page 3",
+        "What is 15% of 200 if the discount applies?",
+    ):
+        assert is_independent_arithmetic(doc_q) is False
+        assert direct_calculation(doc_q) is None
+
+    # When no documents are indexed, a document-dependent calculation must not shortcut to direct_calculation
+    monkeypatch.setattr(chat, "list_docs", lambda _owner="local": [])
+    res = chat.answer("In report.pdf, what is 15% of 200?")
+    assert res["status"] == "insufficient_evidence"
+    assert res.get("workflow_trace", {}).get("final_status") != "direct_calculation"
+
+
+def test_question_requirements_derive_entities_attributes_and_relationships_across_domains():
+    from app.reasoning.answer_planner import build_answer_plan, extract_question_requirements
+    from app.rag.sufficiency import assess_evidence_sufficiency
+
+    req_med = extract_question_requirements("What is the dosage of Remdesivir for Alice's pneumonia?")
+    assert "Remdesivir" in req_med["entities"]
+    assert "Alice" in req_med["entities"]
+    assert "dosage" in req_med["attributes"]
+    assert "pneumonia" in req_med["attributes"]
+    assert any(r["type"] == "attribute_of" and r["entity"] == "Remdesivir" for r in req_med["relationships"])
+    assert any(r["type"] == "attribute_of" and r["entity"] == "Alice" for r in req_med["relationships"])
+
+    plan = build_answer_plan(["Compare AlphaGrid and BetaShield on latency if failover is enabled"])
+    r0 = plan["requirements"][0]
+    assert "AlphaGrid" in r0["entities"] and "BetaShield" in r0["entities"]
+    assert any(r["type"] == "comparison" for r in r0["relationships"])
+    assert any(r["type"] == "condition" for r in r0["relationships"])
+
+    # Missing entity detection works without domain-specific metric noun lists (e.g. non-financial "latency")
+    hits = [{"text": "OtherSystem supports 10ms response time.", "similarity": 0.72, "metadata": {"document_id": "d1", "filename": "spec.pdf"}}]
+    verdict = assess_evidence_sufficiency("What is the latency of PhantomGateway in this spec?", hits)
+    assert verdict["abstain"] is True
+    assert "PhantomGateway" in verdict["question_requirements"]["entities"]
+    assert "latency" in verdict["question_requirements"]["attributes"]
+    assert any(r["type"] == "attribute_of" for r in verdict["question_requirements"]["relationships"])
 
 def test_planner_classifies_scenario_comparison_and_followup():
     assert classify_question("Suppose a contractor needs access") == "scenario"

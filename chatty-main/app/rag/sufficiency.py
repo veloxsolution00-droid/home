@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import re
 
+from app.reasoning.answer_planner import extract_question_requirements
 from app.reasoning.conflict_resolver import inspect_conflicts
 from app.retrieval.evidence_selector import _ACRONYM_REGEXES, _MULTI_DOCUMENT, _terms, matching_acronym_tokens
 
@@ -281,19 +282,9 @@ def _missing_asked_person_subject(question: str, lowered_evidence: str, digits_o
 
 _NON_ENTITY_PROPER_WORDS = frozenset({
     "annual", "report", "table", "figure", "section", "chapter", "part", "exhibit",
-    "fiscal", "year", "quarter", "total", "net", "gross", "operating", "cash",
-    "flow", "balance", "sheet", "income", "statement", "statements", "revenue",
-    "revenues", "margin", "assets", "liabilities", "equity", "profit", "loss",
-    "data", "center", "world", "bank", "health", "statistics", "global",
-    "economic", "prospects", "autobiography", "novel", "book", "story", "act",
-    "title", "consolidated", "financial", "highlights", "notes", "item",
+    "year", "total", "summary", "overview", "highlights", "notes", "item", "title",
+    "document", "page", "book", "story", "data",
 })
-_ENTITY_METRIC_NOUNS = (
-    r"(?:revenue|revenues|profit|income|earnings|sales|margin|margins|assets|"
-    r"liabilities|debt|cash|stock|share|shares|price|salary|compensation|eps|"
-    r"ebitda|headcount|employees|ceo|cfo|cto|founder|headquarters|capital|"
-    r"population|gdp|guidance|backlog|valuation|market)"
-)
 
 
 def _missing_named_entities(
@@ -301,6 +292,7 @@ def _missing_named_entities(
     lowered_evidence: str,
     entity_haystack: str | None = None,
     digits_only: str | None = None,
+    derived_entities: list[str] | None = None,
 ) -> list[str]:
     """Detect explicit company/organization/subject entities named in question that are absent."""
     missing = []
@@ -329,29 +321,30 @@ def _missing_named_entities(
         if core_tokens and not any(_present(tok, haystack, num_text) for tok in core_tokens):
             missing.append(m.group(1).strip())
 
-    # 3. Direct "<Entity> <metric>" or "According to <Entity>" proper-noun subjects
-    # Keep [A-Z] case-sensitive (no global re.I) so lowercase words like "what" or "who" never match.
-    for m in re.finditer(rf"\b([A-Z][A-Za-z0-9&\-]+(?:\s+[A-Z][A-Za-z0-9&\-]+){{0,2}})\s+(?i:{_ENTITY_METRIC_NOUNS})\b", question or ""):
-        core_tokens = _entity_tokens(m.group(1))
+    # 3. Structural entity targets derived from question syntax via extract_question_requirements
+    # (skipping bare ALL-CAPS technical acronyms like SSL/CPU so partial questions don't over-abstain).
+    cand_entities = (
+        derived_entities
+        if derived_entities is not None
+        else extract_question_requirements(question or "")["entities"]
+    )
+    for span in cand_entities:
+        if span.isupper() and len(span.split()) == 1:
+            continue
+        core_tokens = _entity_tokens(span)
         if not core_tokens:
             continue
-        # Skip short uppercase domain acronyms (e.g. DTA/EPS/GDP) when plural or acronym-matched
         if all(len(t) <= 4 and (_present(t, haystack, num_text) or _contains(f"{t}s", haystack)) for t in core_tokens):
             continue
         if not any(_present(tok, haystack, num_text) for tok in core_tokens):
-            missing.append(m.group(1).strip())
-
-    for m in re.finditer(r"\b(?i:according\s+to)\s+([A-Z][A-Za-z0-9&\-]+(?:\s+[A-Z][A-Za-z0-9&\-]+){0,3})", question or ""):
-        core_tokens = _entity_tokens(m.group(1))
-        if core_tokens and not any(_present(tok, haystack, num_text) for tok in core_tokens):
-            missing.append(m.group(1).strip())
+            missing.append(span.strip())
 
     # Deduplicate while preserving order
     return list(dict.fromkeys(missing))
 
 
-def _verdict(state, best_similarity, term_coverage, anchor_coverage, conflicts, reasons) -> dict:
-    return {
+def _verdict(state, best_similarity, term_coverage, anchor_coverage, conflicts, reasons, question_requirements=None) -> dict:
+    out = {
         "state": state,
         "abstain": state in (INSUFFICIENT, IRRELEVANT),
         "qualify": state in (PARTIALLY_SUFFICIENT, CONTRADICTORY),
@@ -361,6 +354,9 @@ def _verdict(state, best_similarity, term_coverage, anchor_coverage, conflicts, 
         "conflicts": int(conflicts or 0),
         "reasons": reasons,
     }
+    if question_requirements is not None:
+        out["question_requirements"] = question_requirements
+    return out
 
 
 def assess_evidence_sufficiency(question: str, hits: list[dict] | None) -> dict:
@@ -413,7 +409,8 @@ def assess_evidence_sufficiency(question: str, hits: list[dict] | None) -> dict:
     if anchors:
         anchor_coverage = sum(1 for a in anchors if _present(a, lowered, digits_only)) / len(anchors)
 
-    missing_orgs = _missing_named_entities(question or "", lowered, entity_haystack, digits_only)
+    q_reqs = extract_question_requirements(question or "")
+    missing_orgs = _missing_named_entities(question or "", lowered, entity_haystack, digits_only, derived_entities=q_reqs["entities"])
     missing_person = _missing_asked_person_subject(question or "", entity_haystack, digits_only)
     if missing_person:
         missing_orgs.append(missing_person)
@@ -566,4 +563,4 @@ def assess_evidence_sufficiency(question: str, hits: list[dict] | None) -> dict:
         state = SUFFICIENT
         reasons.append("evidence covers the question's content terms and salient anchors")
 
-    return _verdict(state, best_similarity, term_coverage, anchor_coverage, conflicts, reasons)
+    return _verdict(state, best_similarity, term_coverage, anchor_coverage, conflicts, reasons, question_requirements=q_reqs)

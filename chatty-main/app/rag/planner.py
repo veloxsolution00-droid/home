@@ -546,7 +546,12 @@ def task_guidance(intent: str) -> str:
     }.get(intent, "Answer directly using only the evidence. If not found, say so.")
 
 
-def correct_query_from_vocabulary(question: str, vocabulary: list[str], cutoff: float = 0.86) -> str:
+def correct_query_from_vocabulary(
+    question: str,
+    vocabulary: list[str],
+    cutoff: float = 0.86,
+    priority_terms: set[str] | list[str] | None = None,
+) -> str:
     """Correct multiple likely typos using terms in the local document index.
 
     This creates an *additional retrieval query*; callers must also search the
@@ -567,17 +572,33 @@ def correct_query_from_vocabulary(question: str, vocabulary: list[str], cutoff: 
         "your", "you", "into", "than", "then", "them", "they", "were", "will", "shall",
         "must", "can", "may", "might", "not", "and", "the", "for", "are", "was", "but",
         "all", "any", "how", "why", "who", "its", "our", "out", "use", "used", "using",
+        "now", "way", "day", "see", "get", "set", "run", "own", "new", "old", "big",
+        "top", "end", "yes", "too", "off", "per", "via", "non", "few", "lot", "far",
+        "due", "put", "let", "got", "say", "ask", "try", "yet", "nor", "one", "two", "add",
     }
+    vocab3 = [v for v in vocab if len(v) == 3 and v not in stop]
+    prio3 = {str(t).lower() for t in (priority_terms or ()) if isinstance(t, str) and len(t) == 3}
 
     def replace(match):
         token = match.group(0)
         low = token.lower()
-        # Never fuzz identifiers, numbers, acronyms or short/common words. Keep
+        # Never fuzz identifiers, numbers, or short/common words. Keep
         # punctuation and original token boundaries.
-        if (len(low) < 4 or not token.isalpha()
+        if (len(low) < 3 or not token.isalpha()
                 or low in stop or low in vocab):
             return token
         capitalised = token[0].isupper() and not token.isupper()
+        # Unique 1-char edit for 3-letter OOV acronyms (e.g. "cdd" -> "ccd"); never guess if 2+ match.
+        if len(low) == 3:
+            one_char_hits = [v for v in vocab3 if sum(a != b for a, b in zip(low, v)) == 1]
+            if len(one_char_hits) > 1 and prio3:
+                prio_hits = [v for v in one_char_hits if v in prio3]
+                if len(prio_hits) == 1:
+                    one_char_hits = prio_hits
+            if len(one_char_hits) == 1:
+                hit = one_char_hits[0]
+                return hit.upper() if token.isupper() else (hit.capitalize() if capitalised else hit)
+            return token
         # Short 4-letter OOV tokens (e.g. misspelled acronyms like "xder" -> "xdr")
         # allow a single-char edit against 3-4 letter vocabulary terms.
         if len(low) == 4:
