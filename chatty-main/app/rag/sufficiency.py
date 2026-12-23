@@ -40,7 +40,7 @@ import re
 
 from app.reasoning.answer_planner import extract_question_requirements
 from app.reasoning.conflict_resolver import inspect_conflicts
-from app.retrieval.evidence_selector import _ACRONYM_REGEXES, _MULTI_DOCUMENT, _terms, matching_acronym_tokens
+from app.retrieval.evidence_selector import _ACRONYM_REGEXES, _MULTI_DOCUMENT, _terms, learn_acronyms_from_pair, matching_acronym_tokens
 
 # Deterministic thresholds. They are module constants rather than environment
 # flags so the behaviour is identical in every deployment and reproducible
@@ -206,6 +206,8 @@ def _present(anchor: str, text: str, numbers_only_text: str) -> bool:
         return re.search(rf"(?<!\d){re.escape(anchor)}(?!\d)", numbers_only_text) is not None
     if _contains(anchor, text):
         return True
+    if anchor and len(anchor) >= 2 and anchor.isalpha():
+        learn_acronyms_from_pair(anchor.upper(), text)
     patterns = _ACRONYM_REGEXES.get(anchor)
     return bool(patterns and any(pat.search(text) for pat in patterns))
 

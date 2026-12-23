@@ -3,7 +3,6 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 from datetime import datetime, timezone
-from app.core.config import settings
 from app.storage import database as db
 from app.retrieval import store
 

@@ -183,7 +183,6 @@ HEADER_SCALE_PATTERN = re.compile(
 
 _PARENS_NEG_RE = re.compile(r"^\(\s*(.+?)\s*\)$")
 _PER_SHARE_CUE_RE = re.compile(r"\b(?:eps|earnings\s+per\s+share|per\s+share|per[-\s]+(?:basic|diluted)\s+share|/share)\b", re.I)
-_PCT_CUE_RE = re.compile(r"(?:%|\bpercent(?:age)?\b|\bmargin\b|\bgrowth\b|\brate\b|\bbps\b|\bbasis\s+points?\b)", re.I)
 
 
 def normalize_currency(raw: str | None) -> str | None:
@@ -216,13 +215,6 @@ def normalize_period(raw: str | None) -> str | None:
         return None
     cleaned = re.sub(r"\s+", "", str(raw).strip().upper())
     return cleaned or None
-
-
-def period_year(period: str | None) -> int | None:
-    if not period:
-        return None
-    m = re.search(r"(20\d{2})", str(period))
-    return int(m.group(1)) if m else None
 
 
 def extract_header_unit_context(text: str) -> dict[str, Any]:

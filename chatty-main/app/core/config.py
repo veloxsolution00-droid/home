@@ -287,7 +287,7 @@ class Settings(BaseSettings):
     reranker_backend: str = "onnx"  # "onnx" or "sentence_transformers"
     ollama_host: str = ""
     ollama_base_url: str = ""
-    llm_threads: int = 3
+    llm_threads: int = 4
     onnx_threads: int = 3
 
     # Pinned supported generation model on Ollama.
@@ -307,6 +307,38 @@ class Settings(BaseSettings):
     # Generation limits
     answer_max_tokens: int = 480
     verify_max_tokens: int = 128
+    # Hard end-to-end query latency ceiling (seconds) even when num_predict=-1
+    max_query_latency_seconds: float = 150.0
+
+    # Dynamic query-based output token budgeting (generation stage only)
+    dynamic_output_budget_enabled: bool = True
+    default_output_tokens: int = 352
+    min_output_tokens: int = 128
+    max_output_tokens: int = 512
+    budget_simple_factual_tokens: int = 128
+    budget_definition_tokens: int = 128
+    # -1 means no artificial output token limit (stop naturally when complete)
+    budget_short_explanation_tokens: int = -1
+    budget_normal_explanation_tokens: int = -1
+    budget_analytical_tokens: int = -1
+    budget_multi_part_tokens: int = -1
+    budget_comparison_tokens: int = 320
+    budget_detailed_comparison_tokens: int = 384
+
+    # Evidence selection weights & thresholds (configurable; zero domain hardcoding)
+    evidence_rel_weight: float = 0.78
+    evidence_cov_weight: float = 0.27
+    evidence_dup_penalty: float = 0.20
+    evidence_same_page_dup_penalty: float = 0.65
+    evidence_doc_diversity_weight: float = 0.40
+    evidence_page_diversity_weight: float = 0.04
+    evidence_page1_min_ratio: float = 0.25
+    evidence_sim_prefix_chars: int = 600
+    evidence_jaccard_min: float = 0.30
+    evidence_quick_ratio_min: float = 0.45
+    evidence_same_page_dup_ratio: float = 0.55
+    evidence_same_page_skip_ratio: float = 0.72
+    custom_acronyms_json: str = ""
 
     # --------------------------------------------------
     # APPLICATION DATA PATHS
@@ -596,7 +628,7 @@ class Settings(BaseSettings):
 
         # Cap worker threads safely to available CPUs; default 3 leaves 1 core for OS/UI on 4-core hosts
         cpu_cap = max(2, int(os.cpu_count() or 4))
-        self.llm_threads = max(1, min(int(self.llm_threads or 3), cpu_cap))
+        self.llm_threads = max(1, min(int(self.llm_threads or 4), cpu_cap))
         self.onnx_threads = max(1, min(int(self.onnx_threads or 3), cpu_cap))
         self.verification_mode = str(self.verification_mode or "selective").strip().lower()
         if self.verification_mode not in {"off", "selective", "always"}:
@@ -604,6 +636,12 @@ class Settings(BaseSettings):
         if self.verify_answers is not None:
             self.verification_mode = "always" if bool(self.verify_answers) else "off"
         self.ingestion_workers = max(1, min(int(self.ingestion_workers or 2), max(2, cpu_cap // 2)))
+        self.min_output_tokens = max(32, int(self.min_output_tokens or 128))
+        self.max_output_tokens = max(self.min_output_tokens, int(self.max_output_tokens or 512))
+        self.default_output_tokens = max(
+            self.min_output_tokens,
+            min(int(self.default_output_tokens or 352), self.max_output_tokens),
+        )
         thread_str = str(self.onnx_threads)
         for env_key in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
             os.environ.setdefault(env_key, thread_str)

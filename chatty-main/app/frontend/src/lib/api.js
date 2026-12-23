@@ -58,4 +58,56 @@ export const api = {
     files.forEach(file => form.append('files', file, file.name))
     return request('/documents/upload', { method: 'POST', body: form, signal }, 600000)
   },
+  async streamPost(path, body, { onStatus, onToken, timeoutMs = 600000, signal = null } = {}) {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(new Error('Request timed out')), timeoutMs)
+    if (signal) {
+      if (signal.aborted) {
+        clearTimeout(timer)
+        throw new DOMException('Aborted', 'AbortError')
+      }
+      signal.addEventListener('abort', () => controller.abort(signal.reason), { once: true })
+    }
+    try {
+      const response = await fetch(`${API_ROOT}${path}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+        body: JSON.stringify(body ?? {}),
+        signal: controller.signal,
+      })
+      if (!response.ok || !response.body) {
+        const errBody = await response.json().catch(() => ({}))
+        throw new Error(errBody.detail || errBody.message || `API error ${response.status}`)
+      }
+      const reader = response.body.getReader()
+      const decoder = new TextDecoder()
+      let buffer = ''
+      let finalResult = null
+      while (true) {
+        const { value, done } = await reader.read()
+        if (done) break
+        buffer += decoder.decode(value, { stream: true })
+        const frames = buffer.split('\n\n')
+        buffer = frames.pop() || ''
+        for (const frame of frames) {
+          let eventName = 'message'
+          let dataLine = ''
+          for (const line of frame.split('\n')) {
+            if (line.startsWith('event:')) eventName = line.slice(6).trim()
+            else if (line.startsWith('data:')) dataLine += line.slice(5).trim()
+          }
+          if (!dataLine) continue
+          const payload = JSON.parse(dataLine)
+          if (eventName === 'status' && onStatus) onStatus(payload.stage)
+          else if (eventName === 'token' && onToken) onToken(payload.delta || '')
+          else if (eventName === 'done') finalResult = payload
+          else if (eventName === 'error') throw new Error(payload.detail || 'Streaming failed')
+        }
+      }
+      if (!finalResult) throw new Error('Stream ended before a final response was received.')
+      return finalResult
+    } finally {
+      clearTimeout(timer)
+    }
+  },
 }

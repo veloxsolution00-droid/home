@@ -3,7 +3,7 @@
 Extraction is deterministic and never downloads models or contacts remote services.
 """
 from __future__ import annotations
-import csv, io, json, logging, re, struct, zipfile, os, hashlib, itertools, unicodedata
+import csv, io, json, logging, re, struct, zipfile, os, hashlib, unicodedata
 from pathlib import Path
 import defusedxml.ElementTree as ElementTree
 

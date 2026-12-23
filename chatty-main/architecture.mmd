@@ -33,7 +33,7 @@ flowchart TD
 
     subgraph GatewayLayer ["FastAPI Gateway & Security Gateway (app/main.py)"]
         API["FastAPI Backend (:8000)"]:::api
-        Health["GET /health (Ollama + Chroma + SQLite + OCR + ONNX BGE)"]:::api
+        Health["GET /health (Ollama + Chroma + SQLite + OCR + Separate ONNX Embedding & Reranking Readiness)"]:::api
         CORS["Strict Loopback CORS (127.0.0.1)"]:::api
         StaticServe["Static SPA File Server (/ -> app/frontend/dist)"]:::api
         API --- Health
@@ -67,14 +67,15 @@ flowchart TD
         Scope["Document Scope Lock (collection / selected / compare)"]:::retrieval
         QueryRoute{"Query Understanding Routing"}:::retrieval
         LLMQuery["query_understanding.py (Qwen 2.5 3B JSON)"]:::retrieval
-        FastRuleQuery["Rule-Based Planner & Vocabulary Corrector<br/>(LLM_QUERY_UNDERSTANDING_ENABLED=false)"]:::retrieval
-        QueryRewrite["query_rewrite.py: Retrieval-Only Variants<br/>(unscoped path, max 2, weight 0.94 vs 1.0)"]:::retrieval
+        FastRuleQuery["Rule-Based Planner & Morphological-Safe Typo Variant<br/>(preserves original query; never mutates intent)"]:::retrieval
+        QueryRewrite["query_rewrite.py + Additional Typo Variant<br/>(e.g. cdd -> ccd; compare scope never narrowed)"]:::retrieval
         Dense["Dense ChromaDB Vector Search (Cosine >= 0.25)"]:::retrieval
         Lexical["SQLite FTS5 BM25 Search (OR + Phrase + Rare)"]:::retrieval
         RRF["Reciprocal Rank Fusion (RRF k=60)"]:::retrieval
         BGERerank["Mandatory ONNX INT8 Cross-Encoder<br/>(BAAI/bge-reranker-base-int8)"]:::retrieval
-        SuffCheck{"assess_evidence_sufficiency()"}:::retrieval
-        EvidenceSelect["evidence_selector.py: Budget Context Selection<br/>(MAX_CONTEXT_CHARS=9200)"]:::retrieval
+        SuffCheck{"assess_evidence_sufficiency()<br/>(original + same-intent typo check)"}:::retrieval
+        EvidenceSelect["evidence_selector.py: Dynamic Acronym Initialisms<br/>(zero hardcoded domain acronyms; config weights; MAX_CONTEXT_CHARS=9200)"]:::retrieval
+        DynamicBudget["answer_planner.py: Dynamic Output Token Budget<br/>(factual/def=128, compare=320/384, expl/analytical/multi=-1)<br/>safe fallback to legacy fixed cap on failure/contradiction"]:::retrieval
 
         Scope --> QueryRoute
         QueryRoute -->|"Enabled"| LLMQuery
@@ -86,6 +87,7 @@ flowchart TD
         Lexical --> RRF
         RRF --> BGERerank --> SuffCheck
         SuffCheck -->|"Sufficient / Qualified"| EvidenceSelect
+        EvidenceSelect --> DynamicBudget
     end
 
     API -->|"POST /chat"| Scope
@@ -94,15 +96,15 @@ flowchart TD
 
     subgraph GenerationLayer ["Grounded Generation & Guardrails"]
         Slot["_MODEL_SLOT = BoundedSemaphore(1) (:11434)"]:::generation
-        Gen["Qwen 2.5 3B via Ollama (qwen2.5:3b)<br/>(ANSWER_MAX_TOKENS=480, local CPU or remote GPU)"]:::generation
+        Gen["Qwen 2.5 3B via Ollama (qwen2.5:3b)<br/>(dynamic num_predict + 120s deadline override + typo hint)<br/>captures done_reason, eval_count, total_duration"]:::generation
         DetAlign["Deterministic Citation Alignment<br/>(_cite_generated_answer in 0.001s, Zero LLM loops)"]:::verify
         NumericGuard["Numeric Claim Validator (validate_numeric_claims)<br/>numeric_utils.py (shared scale parsing + label stripping)<br/>Strips (Page N) + Exact Evidence Extraction Fallback"]:::verify
         SelVerify["Selective Claim Verification (VERIFICATION_MODE=selective)<br/>deterministic claim grounding always; LLM pass for risky drafts<br/>reuses qwen2.5:3b (no separate verifier model)"]:::verify
-        AbstainGate["Fast Clean Abstention Gate<br/>(_has_unmatched_question_anchor + _denies_question_topic)"]:::verify
+        AbstainGate["4-State Completion & Clean Abstention Gate<br/>(natural_completion / output_limit_termination /<br/>generation_failure / completed_but_incomplete_or_invalid)"]:::verify
         OCRNorm["Financial & Typo Normalizer (e.g. milion -> million)"]:::verify
         Compare["comparison.py: §6.11 Currency/Period Normalization & Tables"]:::verify
 
-        EvidenceSelect --> Slot --> Gen --> DetAlign --> NumericGuard --> SelVerify --> AbstainGate --> OCRNorm --> Compare
+        DynamicBudget --> Slot --> Gen --> DetAlign --> NumericGuard --> SelVerify --> AbstainGate --> OCRNorm --> Compare
     end
 
     SuffCheck -->|"Insufficient / Irrelevant"| CleanAbstainOutput["Clean Abstention Output<br/>'No relevant information was found in the uploaded documents.'"]:::verify

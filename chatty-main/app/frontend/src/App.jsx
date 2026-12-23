@@ -14,12 +14,6 @@ const newId = () => (typeof crypto !== 'undefined' && typeof crypto.randomUUID =
   : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}${Math.random().toString(36).slice(2, 10)}`)
 const isIndexed = d => d.processing_status === 'indexed' && (d.indexing_status || 'complete') === 'complete'
 
-const RESPONSE_MODES = [
-  { id: 'normal', label: 'Normal (480 tokens)', badge: '480', desc: 'Everyday questions and concise answers' },
-  { id: 'detailed', label: 'Detailed (2,048 tokens)', badge: '2,048', desc: 'Technical explanations and step-by-step guidance' },
-  { id: 'forensic', label: 'Forensic Investigation (4,096 tokens)', badge: '4,096', desc: 'In-depth evidence cross-checking, tables and full audit' },
-]
-
 export default function App() {
   const [theme, setTheme] = useState(
     () => localStorage.getItem('doc_ai_theme_v3') || 'dark'
@@ -37,9 +31,8 @@ export default function App() {
   const [uploading, setUploading] = useState(false)
   const [notice, setNotice] = useState(null)
 
-  // Scope & response modes
+  // Scope
   const [scopeMode, setScopeMode] = useState('collection')
-  const [responseMode, setResponseMode] = useState('normal')
   const [selectedIds, setSelectedIds] = useState([])
 
   // Session state & isolation
@@ -119,17 +112,6 @@ export default function App() {
     () => indexedDocs.reduce((sum, d) => sum + Number(d.chunk_count || 0), 0),
     [indexedDocs]
   )
-
-  const responseModes = useMemo(() => {
-    const rawLimit = Number(health?.limits?.answer_max_tokens || 480)
-    const normalTokens = Math.max(1, Math.min(1024, Number.isFinite(rawLimit) ? rawLimit : 480))
-    const formattedNormal = normalTokens.toLocaleString()
-    return RESPONSE_MODES.map(m =>
-      m.id === 'normal'
-        ? { ...m, label: `Normal (${formattedNormal} tokens)`, badge: formattedNormal }
-        : m
-    )
-  }, [health])
 
   // Default selection to first indexed doc if none selected
   useEffect(() => {
@@ -327,22 +309,60 @@ export default function App() {
           : undefined,
       }))
 
+    const streamMsgId = newId()
+    let streamedText = ''
+    setSessionMessages(prev => ({
+      ...prev,
+      [targetSessionId]: [
+        ...(prev[targetSessionId] || []),
+        { id: streamMsgId, role: 'assistant', content: '', streaming: true },
+      ],
+    }))
+
     try {
-      const result = await api.post(
-        '/chat',
+      const result = await api.streamPost(
+        '/chat/stream',
         {
           question: q,
           history,
           session_id: targetSessionId,
           scope_mode: scopeMode,
           document_ids: activeIds,
-          response_mode: responseMode,
         },
-        600000,
-        controller.signal
+        {
+          timeoutMs: 600000,
+          signal: controller.signal,
+          onStatus: stage => {
+            if (streamedText) return
+            const label =
+              stage === 'retrieving'
+                ? 'Searching documents…'
+                : stage === 'generating'
+                ? 'Generating answer…'
+                : stage === 'validating'
+                ? 'Checking citations…'
+                : ''
+            if (!label) return
+            setSessionMessages(prev => ({
+              ...prev,
+              [targetSessionId]: (prev[targetSessionId] || []).map(m =>
+                m.id === streamMsgId && !streamedText ? { ...m, content: label } : m
+              ),
+            }))
+          },
+          onToken: delta => {
+            streamedText += delta
+            setSessionMessages(prev => ({
+              ...prev,
+              [targetSessionId]: (prev[targetSessionId] || []).map(m =>
+                m.id === streamMsgId ? { ...m, content: streamedText } : m
+              ),
+            }))
+          },
+        }
       )
 
-      // 3. Append assistant response directly to targetSessionId
+      // 3. Finalize streamed placeholder with the verified response payload
       const isAmbiguous = result.status === 'ambiguous' || result.answerability === 'ambiguous'
       const assistantContent = isAmbiguous
         ? (result.clarification_question || result.answer || 'Could you please clarify your question?')
@@ -353,6 +373,7 @@ export default function App() {
         notify('info', memoryNotice)
       }
       const assistantMessage = {
+        id: streamMsgId,
         role: 'assistant',
         content: assistantContent,
         memory_cleared: memoryCleared,
@@ -361,7 +382,9 @@ export default function App() {
       }
       setSessionMessages(prev => ({
         ...prev,
-        [targetSessionId]: [...(prev[targetSessionId] || []), assistantMessage],
+        [targetSessionId]: (prev[targetSessionId] || []).map(m =>
+          m.id === streamMsgId ? assistantMessage : m
+        ),
       }))
 
       // Update sessions list snippet
@@ -370,25 +393,30 @@ export default function App() {
         .catch(() => {})
     } catch (err) {
       if (err.name === 'AbortError' || controller.signal.aborted) {
-        // Query stopped by user
         const stoppedMessage = {
+          id: streamMsgId,
           role: 'assistant',
-          content: 'Response generation stopped by user.',
+          content: streamedText ? `${streamedText}\n\n_(Stopped by user)_` : 'Response generation stopped by user.',
           stopped: true,
         }
         setSessionMessages(prev => ({
           ...prev,
-          [targetSessionId]: [...(prev[targetSessionId] || []), stoppedMessage],
+          [targetSessionId]: (prev[targetSessionId] || []).map(m =>
+            m.id === streamMsgId ? stoppedMessage : m
+          ),
         }))
       } else {
         const errorMessage = {
+          id: streamMsgId,
           role: 'assistant',
           content: `I couldn't complete that request. ${err.message}`,
           error: true,
         }
         setSessionMessages(prev => ({
           ...prev,
-          [targetSessionId]: [...(prev[targetSessionId] || []), errorMessage],
+          [targetSessionId]: (prev[targetSessionId] || []).map(m =>
+            m.id === streamMsgId ? errorMessage : m
+          ),
         }))
       }
     } finally {
@@ -482,9 +510,6 @@ export default function App() {
                   canAsk={canAsk}
                   scopeMode={scopeMode}
                   setScopeMode={setScopeMode}
-                  responseMode={responseMode}
-                  setResponseMode={setResponseMode}
-                  responseModes={responseModes}
                   indexedDocs={indexedDocs}
                   indexedChunks={indexedChunks}
                   activeIds={activeIds}

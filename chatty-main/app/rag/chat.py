@@ -9,13 +9,19 @@ from contextvars import ContextVar
 from app.core.config import resolve_verification_mode, settings
 from app.core.document_scope import resolve_scope
 from app.retrieval.store import search
-from app.retrieval.ollama import generate, embed_query
+from app.retrieval.ollama import (
+    generate,
+    generate_stream,
+    embed_query,
+    generation_timeout_override,
+    get_last_generation_metadata,
+    reset_last_generation_metadata,
+)
 from app.cache import manager as cache_manager
 from app.services.documents import list_docs
 from app.rag.planner import (
     classify_question as _plan_question,
     classify_source_mode,
-    query_variants,
     SOURCE_MODE_GENERAL,
     SOURCE_MODE_SINGLE,
     SOURCE_MODE_MULTI,
@@ -40,7 +46,12 @@ from app.retrieval.reranker import extract_answer_lists
 from app.retrieval.evidence_selector import select_evidence
 from app.reasoning.answer_planner import build_answer_plan, coverage_summary
 from app.rag.prompts import answer_instructions
-from app.rag.verification import verify_claims, extract_structured_claims, enforce_claim_grounding
+from app.rag.verification import (
+    VERDICT_INCONCLUSIVE,
+    verify_claims,
+    extract_structured_claims,
+    enforce_claim_grounding,
+)
 from app.rag.ambiguity import (
     ANSWERED,
     PARTIALLY_ANSWERED,
@@ -53,8 +64,30 @@ from app.rag.ambiguity import (
 logger = logging.getLogger(__name__)
 _REQUEST_LLM_CALLS: ContextVar[list[int] | None] = ContextVar("rag_request_llm_calls", default=None)
 _REQUEST_CITATION_SECONDS: ContextVar[list[float] | None] = ContextVar("rag_request_citation_seconds", default=None)
+_STREAM_TOKEN_CALLBACK: ContextVar[object] = ContextVar("rag_stream_token_callback", default=None)
+_STREAM_STATUS_CALLBACK: ContextVar[object] = ContextVar("rag_stream_status_callback", default=None)
 _validate_citations_impl = validate_citation_references
 _generate_impl = generate
+
+
+def set_stream_callbacks(on_token=None, on_status=None):
+    """Attach optional per-request SSE callbacks for live token and status streaming."""
+    return (
+        _STREAM_TOKEN_CALLBACK.set(on_token),
+        _STREAM_STATUS_CALLBACK.set(on_status),
+    )
+
+
+def reset_stream_callbacks(tokens):
+    token_tok, status_tok = tokens
+    _STREAM_TOKEN_CALLBACK.reset(token_tok)
+    _STREAM_STATUS_CALLBACK.reset(status_tok)
+
+
+def _emit_stream_status(stage: str) -> None:
+    cb = _STREAM_STATUS_CALLBACK.get()
+    if callable(cb):
+        cb(stage)
 
 
 def generate(*args, **kwargs):
@@ -311,6 +344,18 @@ def _refusal_only_sentence(sentence: str) -> bool:
     return not residual
 
 
+# Universal grammatical absence pattern (no verb wordlist):
+# Matches passive "<aux> not <verb-participle> in/by/from <source>" and
+# active "<source> does/do/did not <verb>" for any document or domain.
+_UNIVERSAL_SOURCE_NOUN = r"(?:document|documents|doc|docs|file|files|pdf|report|reports|record|records|contract|policy|manual|guide|specification|specifications|spec|specs|handbook|paper|article|datasheet|datasheets|evidence|passage|passages|excerpt|excerpts|text|context|sources?)"
+_UNIVERSAL_ABSENCE_RE = re.compile(
+    rf"\b(?:is|are|was|were|isn't|aren't|wasn't|weren't)\s+not\s+[a-z]{{3,}}(?:ed|en|wn|ld|nt|pt)\b[^.\n]{{0,40}}\b(?:in|within|by|from|on)\b[^.\n]{{0,40}}\b{_UNIVERSAL_SOURCE_NOUN}\b"
+    rf"|\b{_UNIVERSAL_SOURCE_NOUN}\b[^.\n]{{0,24}}\b(?:does|do|did)\s+not\s+[a-z]{{3,}}\b"
+    rf"|\b(?:does|do|did)n't\s+[a-z]{{3,}}\b[^.\n]{{0,30}}\b{_UNIVERSAL_SOURCE_NOUN}\b",
+    re.I,
+)
+
+
 def _classify_draft(text: str) -> str:
     """Classify a generated draft as 'refusal', 'partial', or 'substantive'.
 
@@ -331,7 +376,11 @@ def _classify_draft(text: str) -> str:
     from app.rag.citations import _sentences
     pieces = [p.strip() for p in _sentences(text) if p.strip()] or [text]
     lowered = text.lower()
-    cue_present = any(marker in lowered for marker in _ABSTENTION_MARKERS) or any(_refusal_only_sentence(p) for p in pieces)
+    cue_present = (
+        any(marker in lowered for marker in _ABSTENTION_MARKERS)
+        or any(_refusal_only_sentence(p) for p in pieces)
+        or bool(_UNIVERSAL_ABSENCE_RE.search(text))
+    )
     if not cue_present:
         return "substantive"
     refusals = sum(1 for piece in pieces if _refusal_only_sentence(piece))
@@ -490,11 +539,38 @@ def _ungrounded_answer_entities(question: str, answer_text: str, evidence: str, 
     cleaned = re.sub(r"\[[^\]\n]*\]", " ", answer_text or "").strip()
     if not cleaned:
         return []
-    first_sent = re.split(r"(?<=[.!?])\s+", cleaned)[0]
+    # Skip structural Markdown headings / standalone bold label lines so generic
+    # formatting headers (e.g. "### Explicit Assumptions") are not mistaken for entities.
+    body_lines: list[str] = []
+    for raw_line in cleaned.splitlines():
+        s = raw_line.strip()
+        if not s:
+            continue
+        if re.match(r"^#{1,6}\s+\S", s):
+            continue
+        if re.match(r"^\*\*[^*\n]{1,60}:?\*\*\s*:?\s*$", s):
+            continue
+        # Remove inline bold heading prefix like "**Overview:** " or "**Key Points**: "
+        s = re.sub(r"^\*\*[^*\n]{1,60}:\s*\*\*\s*", "", s).strip()
+        s = re.sub(r"^\*\*[^*\n]{1,60}\*\*\s*:\s*", "", s).strip()
+        if s:
+            body_lines.append(s)
+    prose = "\n".join(body_lines).strip()
+    if not prose:
+        return []
+    first_sent = re.split(r"(?<=[.!?])\s+", prose)[0]
     filenames = " ".join(str((h.get("metadata") or {}).get("filename") or "") for h in (hits or []))
     haystack = f"{evidence or ''} {filenames}".casefold()
     q_low = (question or "").casefold()
-    from app.retrieval.evidence_selector import expanded_acronym_words, matching_acronym_tokens
+    from app.retrieval.evidence_selector import (
+        expanded_acronym_words,
+        learn_acronyms_from_pair,
+        matching_acronym_tokens,
+    )
+    learn_acronyms_from_pair(
+        f"{question or ''} {answer_text or ''}",
+        f"{evidence or ''} {filenames}",
+    )
     acronym_tokens = matching_acronym_tokens(f"{q_low} {haystack}") | expanded_acronym_words(
         f"{question or ''} {evidence or ''} {filenames}"
     )
@@ -503,6 +579,14 @@ def _ungrounded_answer_entities(question: str, answer_text: str, evidence: str, 
     for cap in re.findall(r"(?<!^)(?<!\. )(?<!\? )(?<!: )(?<!\n)(?<!- )(?<!• )(?<!; )(?<!\()(?<!\")\b([A-Z][A-Za-z]{2,})\b", first_sent):
         low = cap.casefold()
         if low in _SAFE_ANSWER_CAPS or low in q_low or low in acronym_tokens:
+            continue
+        # Allow simple pluralized forms of any term already in the question/evidence
+        # (e.g. "SBOMs" when "SBOM" is present, "APIs" when "API" is present).
+        if low.endswith("s") and len(low) >= 4 and (
+            low[:-1] in q_low
+            or low[:-1] in acronym_tokens
+            or re.search(rf"(?<![a-z0-9]){re.escape(low[:-1])}(?![a-z0-9])", haystack)
+        ):
             continue
         if re.search(rf"(?<![a-z0-9]){re.escape(low)}(?![a-z0-9])", haystack):
             continue
@@ -789,7 +873,12 @@ def _extractive_answer_for_question(question: str, hits: list[dict]) -> str | No
             coverage = len(overlap) / len(query_terms)
             if len(overlap) < min(2, len(query_terms)) or coverage < 0.5:
                 continue
-            score = (coverage, len(overlap), -len(sentence))
+            new_terms = terms - query_terms - stop
+            has_numeric_fact = bool(re.search(r"\d", sentence))
+            # Skip bare titles/headers/labels that add little or no content beyond the question.
+            if len(new_terms) < 2 and not has_numeric_fact:
+                continue
+            score = (coverage, len(overlap), min(len(new_terms), 12) + int(has_numeric_fact), -len(sentence))
             if best is None or score > best[0]:
                 best = (score, index, sentence)
     if best is None:
@@ -2219,12 +2308,35 @@ def _answer_general_knowledge_impl(
     prompt = f"{depth_line}{hist_block}QUESTION: {question}\nANSWER:"
 
     started = time.perf_counter()
+    reset_last_generation_metadata()
     try:
-        generated = _safe_generate(prompt, num_predict=effective_max_tokens, system_prompt=system_prompt)
+        gk_remaining = _remaining_latency_budget(started)
+        gk_timeout = max(1.0, gk_remaining) if gk_remaining is not None else None
+        _emit_stream_status("generating")
+        with generation_timeout_override(gk_timeout):
+            generated = _safe_generate_stream(prompt, num_predict=effective_max_tokens, system_prompt=system_prompt)
+        _emit_stream_status("validating")
         retrieval_diag["generation_seconds"] = round(time.perf_counter() - started, 4)
         reply = re.sub(r"\[\s*\d+(?:\s*,\s*\d+)*\s*\]", "", str(generated or "")).strip()
         if not reply:
             raise RuntimeError("Ollama returned an empty generation.")
+        gen_meta = get_last_generation_metadata()
+        completeness = _evaluate_answer_completeness(reply, gen_meta)
+        retrieval_diag["generation_metadata"] = {
+            "selected_output_cap": effective_max_tokens,
+            "actual_output_tokens": gen_meta.get("eval_count"),
+            "prompt_eval_tokens": gen_meta.get("prompt_eval_count"),
+            "done": gen_meta.get("done"),
+            "done_reason": gen_meta.get("done_reason"),
+            "total_duration": gen_meta.get("total_duration"),
+            "truncated": completeness["truncated"],
+            "answer_complete": completeness["complete"],
+            "completion_category": completeness["completion_category"],
+            "completeness_reason": completeness["reason"],
+            "tokens_per_second": gen_meta.get("tokens_per_second"),
+            "eval_seconds": gen_meta.get("eval_seconds"),
+            "generation_latency_s": retrieval_diag["generation_seconds"],
+        }
     except Exception as exc:
         retrieval_diag["generation_seconds"] = round(time.perf_counter() - started, 4)
         retrieval_diag["failure_stage"] = "general_generation"
@@ -2367,8 +2479,20 @@ def _augment_mixed_source_answer(
         f"DOCUMENT FINDINGS:\n{doc_part}\n\n"
         "Provide the two sections below without bracketed citation numbers:"
     )
+    max_latency_s = float(getattr(settings, "max_query_latency_seconds", 120.0) or 0.0)
+    doc_elapsed = float((doc_result.get("retrieval") or {}).get("total_response_seconds") or 0.0)
+    mix_remaining = (max_latency_s - doc_elapsed) if max_latency_s > 0 else None
+    if mix_remaining is not None and mix_remaining <= 5.0:
+        logger.info("Skipping mixed-source supplementation; remaining latency budget=%.2fs", mix_remaining)
+        if doc_abstained:
+            return doc_result
+        doc_result["source_mode"] = SOURCE_MODE_MIXED
+        doc_result["document_only"] = False
+        doc_result["routing"] = routing
+        return doc_result
     try:
-        extra_raw = _safe_generate(prompt, num_predict=token_budget, system_prompt=system_prompt) or ""
+        with generation_timeout_override(mix_remaining):
+            extra_raw = _safe_generate(prompt, num_predict=token_budget, system_prompt=system_prompt) or ""
     except Exception as exc:
         logger.warning("Mixed-source general supplementation unavailable: %s", exc)
         # Keep the verified document findings intact rather than failing or fabricating unverified claims
@@ -2449,6 +2573,18 @@ def _retrieval_cache_config(scope_mode: str = "collection", response_mode: str =
     return cache_manager.config_fingerprint("retrieval", cfg)
 
 
+def _is_generation_timeout(error: str | None) -> bool:
+    msg = str(error or "").casefold()
+    return "timed out" in msg or "readtimeout" in msg or "connecttimeout" in msg
+
+
+def _remaining_latency_budget(started: float) -> float | None:
+    max_latency_s = float(getattr(settings, "max_query_latency_seconds", 120.0) or 0.0)
+    if max_latency_s <= 0:
+        return None
+    return max_latency_s - (time.perf_counter() - started)
+
+
 def _safe_generate(prompt, num_predict=None, system_prompt=None):
     try:
         return generate(prompt, num_predict=num_predict, system_prompt=system_prompt)
@@ -2458,6 +2594,25 @@ def _safe_generate(prompt, num_predict=None, system_prompt=None):
             return generate(full_prompt, num_predict=num_predict)
         except TypeError:
             return generate(full_prompt)
+
+
+def _safe_generate_stream(prompt, num_predict=None, system_prompt=None):
+    """Stream main-answer tokens when an SSE callback is active; otherwise call _safe_generate."""
+    on_token = _STREAM_TOKEN_CALLBACK.get()
+    if not callable(on_token):
+        return _safe_generate(prompt, num_predict=num_predict, system_prompt=system_prompt)
+    counter = _REQUEST_LLM_CALLS.get()
+    if counter is not None:
+        counter[0] += 1
+    try:
+        return generate_stream(
+            prompt,
+            num_predict=num_predict,
+            system_prompt=system_prompt,
+            on_token=on_token,
+        )
+    except TypeError:
+        return _safe_generate(prompt, num_predict=num_predict, system_prompt=system_prompt)
 
 
 def _answer_cache_config(response_mode="normal", max_tokens=None, scope_mode="collection"):
@@ -2675,31 +2830,73 @@ _PROMPT_INJECTION_RE = re.compile(
 )
 
 
-def _compute_output_token_budget(
+def _evaluate_answer_completeness(
+    text: str,
+    gen_meta: dict | None = None,
     *,
-    mode_key: str,
+    generation_error: str | None = None,
+    citation_valid: bool | None = None,
+) -> dict:
+    """Classify generation outcome into the 4 required completion states.
+
+    Distinguishes:
+      1. natural_completion
+      2. output_limit_termination (reaching cap != guaranteed semantic incompleteness)
+      3. generation_failure
+      4. completed_but_incomplete_or_invalid
+    """
+    cleaned = str(text or "").strip()
+    meta = gen_meta or {}
+    done_reason = str(meta.get("done_reason") or "").lower()
+    truncated = bool(meta.get("truncated")) or done_reason == "length"
+    if generation_error or not cleaned:
+        return {
+            "complete": False,
+            "truncated": truncated,
+            "completion_category": "generation_failure",
+            "reason": "generation_error" if generation_error else "empty_output",
+        }
+    ends_cleanly = bool(re.search(r'[.!?:"\')\]]\s*$', cleaned))
+    if truncated:
+        return {
+            "complete": False,
+            "truncated": True,
+            "completion_category": "output_limit_termination",
+            "reason": "token_limit_reached_clean_end" if ends_cleanly else "token_limit_reached_mid_sentence",
+        }
+    if citation_valid is False:
+        return {
+            "complete": False,
+            "truncated": False,
+            "completion_category": "completed_but_incomplete_or_invalid",
+            "reason": "invalid_citations",
+        }
+    if not ends_cleanly:
+        return {
+            "complete": False,
+            "truncated": False,
+            "completion_category": "completed_but_incomplete_or_invalid",
+            "reason": "unterminated_sentence",
+        }
+    return {
+        "complete": True,
+        "truncated": False,
+        "completion_category": "natural_completion",
+        "reason": "natural_stop",
+    }
+
+
+def _legacy_fixed_output_budget(
+    *,
     mode_cfg: dict,
     ctx_cap: int,
-    explicit_max_tokens: int | None = None,
-    task_type: str = "factual",
-    question: str = "",
-    scope_mode: str = "collection",
-    distinct_doc_count: int = 1,
-    subquestion_count: int = 1,
-    has_multiple_clauses: bool = False,
-) -> int:
-    """Select an output token ceiling (num_predict) scaled to query complexity.
-
-    Explicit caller overrides and non-normal response modes keep their configured
-    ceilings. In normal mode, scale the ceiling smoothly by complexity so simple
-    factual lookups stop quickly while multi-part questions and multi-document
-    comparisons have ample room without truncating answers.
-    """
-    if explicit_max_tokens is not None:
-        return max(1, min(int(explicit_max_tokens), ctx_cap))
-    if mode_key != "normal":
-        return min(int(mode_cfg["max_tokens"]), ctx_cap)
-
+    task_type: str,
+    question: str,
+    scope_mode: str,
+    distinct_doc_count: int,
+    subquestion_count: int,
+    has_multiple_clauses: bool,
+) -> tuple[int, str, str]:
     base_ceiling = min(int(mode_cfg["max_tokens"]), int(settings.answer_max_tokens), ctx_cap)
     is_compare = (
         task_type == "comparison"
@@ -2707,9 +2904,7 @@ def _compute_output_token_budget(
         or bool(_MULTI_DOCUMENT_QUESTION.search(question or ""))
     )
     if is_compare:
-        # Multi-document comparison: largest normal-mode budget
-        return base_ceiling
-
+        return base_ceiling, "high", "legacy_comparison"
     is_list_or_wide = bool(
         re.search(
             r"\b(?:list\s+all|extract\s+all|table|specifications|all\s+(?:supported|features|limitations|requirements|benefits|challenges|steps))\b",
@@ -2725,11 +2920,181 @@ def _compute_output_token_budget(
         or distinct_doc_count >= 2
     )
     if is_moderate:
-        # Multi-part / explanation / scenario / summary / list / multi-doc synthesis: moderate budget
-        return min(base_ceiling, max(192, int(round(base_ceiling * 0.80))))
+        return min(base_ceiling, max(192, int(round(base_ceiling * 0.80)))), "medium", "legacy_moderate"
+    return min(base_ceiling, max(128, int(round(base_ceiling * 0.55)))), "low", "legacy_simple"
 
-    # Simple factual / followup / calculation lookup: smaller budget
-    return min(base_ceiling, max(128, int(round(base_ceiling * 0.55))))
+
+def _compute_output_token_budget_plan(
+    *,
+    mode_key: str,
+    mode_cfg: dict,
+    ctx_cap: int,
+    explicit_max_tokens: int | None = None,
+    task_type: str = "factual",
+    question: str = "",
+    scope_mode: str = "collection",
+    distinct_doc_count: int = 1,
+    subquestion_count: int = 1,
+    has_multiple_clauses: bool = False,
+) -> dict:
+    """Return structured output token budget plan + effective token cap.
+
+    When ``settings.dynamic_output_budget_enabled`` is False OR planning fails/is
+    contradictory, falls back safely to the existing legacy fixed output budget
+    configuration and records ``fallback_used`` / ``fallback_reason``.
+    """
+    t0 = time.perf_counter()
+    legacy_cap, legacy_complexity, legacy_key = _legacy_fixed_output_budget(
+        mode_cfg=mode_cfg,
+        ctx_cap=ctx_cap,
+        task_type=task_type,
+        question=question,
+        scope_mode=scope_mode,
+        distinct_doc_count=distinct_doc_count,
+        subquestion_count=subquestion_count,
+        has_multiple_clauses=has_multiple_clauses,
+    )
+    if explicit_max_tokens is not None:
+        raw_cap = int(explicit_max_tokens)
+        cap = -1 if raw_cap <= 0 else max(1, min(raw_cap, ctx_cap))
+        return {
+            "intent": task_type,
+            "secondary_intents": [],
+            "complexity": "override",
+            "complexity_score": None,
+            "expected_answer_type": "caller_override",
+            "requested_detail": "override",
+            "question_count": max(1, int(subquestion_count or 1)),
+            "subtopic_count": 1,
+            "original_fixed_output_cap": legacy_cap,
+            "output_token_budget": cap,
+            "budget_key": "explicit_override",
+            "budget_selection_reason": "Caller supplied explicit max_tokens override.",
+            "fallback_used": False,
+            "fallback_reason": None,
+            "signals": ["explicit_max_tokens"],
+            "dynamic_enabled": bool(getattr(settings, "dynamic_output_budget_enabled", True)),
+            "classification_ms": round((time.perf_counter() - t0) * 1000.0, 4),
+        }
+    if mode_key != "normal":
+        cap = min(int(mode_cfg["max_tokens"]), ctx_cap)
+        return {
+            "intent": task_type,
+            "secondary_intents": [],
+            "complexity": "mode_override",
+            "complexity_score": None,
+            "expected_answer_type": f"mode:{mode_key}",
+            "requested_detail": mode_key,
+            "question_count": max(1, int(subquestion_count or 1)),
+            "subtopic_count": 1,
+            "original_fixed_output_cap": legacy_cap,
+            "output_token_budget": cap,
+            "budget_key": f"mode_{mode_key}",
+            "budget_selection_reason": f"Non-normal response mode '{mode_key}'.",
+            "fallback_used": False,
+            "fallback_reason": None,
+            "signals": [f"response_mode:{mode_key}"],
+            "dynamic_enabled": bool(getattr(settings, "dynamic_output_budget_enabled", True)),
+            "classification_ms": round((time.perf_counter() - t0) * 1000.0, 4),
+        }
+
+    dynamic_enabled = bool(getattr(settings, "dynamic_output_budget_enabled", True))
+    if not dynamic_enabled:
+        return {
+            "intent": task_type,
+            "secondary_intents": [],
+            "complexity": legacy_complexity,
+            "complexity_score": None,
+            "expected_answer_type": legacy_key,
+            "requested_detail": "normal",
+            "question_count": max(1, int(subquestion_count or 1)),
+            "subtopic_count": 1,
+            "original_fixed_output_cap": legacy_cap,
+            "output_token_budget": legacy_cap,
+            "budget_key": legacy_key,
+            "budget_selection_reason": "Dynamic output budgeting disabled; using legacy fixed tier.",
+            "fallback_used": False,
+            "fallback_reason": None,
+            "signals": ["dynamic_budget_disabled"],
+            "dynamic_enabled": False,
+            "classification_ms": round((time.perf_counter() - t0) * 1000.0, 4),
+        }
+
+    from app.reasoning.answer_planner import analyze_output_budget
+
+    try:
+        plan = analyze_output_budget(
+            question,
+            task_type=task_type,
+            subquestion_count=subquestion_count,
+            distinct_doc_count=distinct_doc_count,
+            has_multiple_clauses=has_multiple_clauses,
+            scope_mode=scope_mode,
+            config=settings,
+        )
+        if plan.get("fallback_used"):
+            # Section 16.B: preserve existing fixed output-token configuration on incomplete/contradictory plan
+            plan["output_token_budget"] = legacy_cap
+        elif int(plan["output_token_budget"]) <= 0:
+            # Unlimited (-1): allow model to stop naturally when answer completes
+            plan["output_token_budget"] = -1
+        else:
+            plan["output_token_budget"] = max(1, min(int(plan["output_token_budget"]), ctx_cap))
+    except Exception as exc:
+        logger.warning("Dynamic output budget planning failed; falling back to legacy cap: %s", exc)
+        return {
+            "intent": task_type,
+            "secondary_intents": [],
+            "complexity": legacy_complexity,
+            "complexity_score": None,
+            "expected_answer_type": legacy_key,
+            "requested_detail": "unknown",
+            "question_count": max(1, int(subquestion_count or 1)),
+            "subtopic_count": 1,
+            "original_fixed_output_cap": legacy_cap,
+            "output_token_budget": legacy_cap,
+            "budget_key": legacy_key,
+            "budget_selection_reason": "Planner error; safely restored existing fixed output cap.",
+            "fallback_used": True,
+            "fallback_reason": f"planner_exception:{type(exc).__name__}",
+            "signals": ["planner_fallback"],
+            "dynamic_enabled": True,
+            "classification_ms": round((time.perf_counter() - t0) * 1000.0, 4),
+        }
+    plan["original_fixed_output_cap"] = legacy_cap
+    plan["dynamic_enabled"] = True
+    plan["classification_ms"] = round((time.perf_counter() - t0) * 1000.0, 4)
+    return plan
+
+
+def _compute_output_token_budget(
+    *,
+    mode_key: str,
+    mode_cfg: dict,
+    ctx_cap: int,
+    explicit_max_tokens: int | None = None,
+    task_type: str = "factual",
+    question: str = "",
+    scope_mode: str = "collection",
+    distinct_doc_count: int = 1,
+    subquestion_count: int = 1,
+    has_multiple_clauses: bool = False,
+) -> int:
+    """Select an output token ceiling (num_predict) scaled to query complexity."""
+    return int(
+        _compute_output_token_budget_plan(
+            mode_key=mode_key,
+            mode_cfg=mode_cfg,
+            ctx_cap=ctx_cap,
+            explicit_max_tokens=explicit_max_tokens,
+            task_type=task_type,
+            question=question,
+            scope_mode=scope_mode,
+            distinct_doc_count=distinct_doc_count,
+            subquestion_count=subquestion_count,
+            has_multiple_clauses=has_multiple_clauses,
+        )["output_token_budget"]
+    )
 
 
 def _has_multiple_query_clauses(question: str, question_analysis: dict | None = None) -> bool:
@@ -2817,6 +3182,7 @@ def _answer_one_impl(question, indexed, owner_id, doc_types=None, response_mode=
         logger.exception("Document vocabulary unavailable; spelling correction disabled for this question")
         vocabulary = []
     misspelled = None
+    corrected_query = None
     if vocabulary:
         try:
             doc_acronyms = {
@@ -2834,8 +3200,11 @@ def _answer_one_impl(question, indexed, owner_id, doc_types=None, response_mode=
         except TypeError:
             corrected = correct_query_from_vocabulary(normalized, vocabulary, cutoff=0.86)
         if corrected and corrected.strip().casefold() != normalized.strip().casefold():
+            # Keep ``normalized`` as the original user query for planning,
+            # comparison detection, document scoping, and sufficiency checks.
+            # ``corrected_query`` is searched only as an additional variant.
             misspelled = normalized
-            normalized = corrected
+            corrected_query = corrected
     task_type = classify_question(normalized)
     
     # --- QUESTION ANALYSIS & CLARIFICATION (runs before retrieval) ---
@@ -3109,12 +3478,17 @@ def _answer_one_impl(question, indexed, owner_id, doc_types=None, response_mode=
                 and lexical_coverage >= 0.35
             ):
                 expansion_triggered = False
+            if corrected_query:
+                expansion_triggered = True
             variants = []
             query_expansion_started = time.perf_counter()
             if expansion_triggered:
                 original_forms = {normalized.strip().lower(), question.strip().lower()}
                 variants = [v for v in query_profile.get("search_queries", [])
                             if v.strip().lower() not in original_forms]
+                if corrected_query and corrected_query.strip().lower() not in original_forms:
+                    if corrected_query.lower() not in {v.lower() for v in variants}:
+                        variants.insert(0, corrected_query)
                 # Reuse the vocabulary already fetched for the spelling correction
                 # above instead of querying the FTS index a second time.
                 if vocabulary:
@@ -3416,7 +3790,11 @@ def _answer_one_impl(question, indexed, owner_id, doc_types=None, response_mode=
                 ]
             # Scope evidence to explicitly named documents (1 doc, or 2+ named docs)
             # so unrelated corpus files do not dilute the reranking window.
-            document_scope = set(named_docs) if len(named_docs) >= 1 else _named_document_scope(normalized, eligible_candidates)
+            # Never narrow an explicit multi-document comparison down to one doc.
+            if scope_mode == "compare" and len(indexed) >= 2:
+                document_scope = set()
+            else:
+                document_scope = set(named_docs) if len(named_docs) >= 1 else _named_document_scope(normalized, eligible_candidates)
             scoped_filenames = []
             if document_scope:
                 scoped = [hit for hit in eligible_candidates
@@ -3594,10 +3972,9 @@ def _answer_one_impl(question, indexed, owner_id, doc_types=None, response_mode=
                 max(float(hit.get("similarity") or 0) for hit in hits), 4)
 
     retrieval["retrieval_seconds"] = round(time.perf_counter() - retrieval_started, 4)
-    if misspelled:
-        # Surface the corrected wording so a user can see that a typo was fixed
-        # and confirm it was read as intended.
-        retrieval["spelling_correction"] = {"from": misspelled, "to": normalized}
+    if misspelled and corrected_query:
+        # Surface the corrected wording used as an additional retrieval variant.
+        retrieval["spelling_correction"] = {"from": misspelled, "to": corrected_query}
     if not hits:
         return _finalize_answerability_payload(
             {"question": question, "status": "insufficient_evidence", "answer": ABSTENTION, "sources": [], "abstained": True, "retrieval": retrieval}
@@ -3664,6 +4041,23 @@ def _answer_one_impl(question, indexed, owner_id, doc_types=None, response_mode=
     # generation; partial or contradictory evidence still answers, but the prompt
     # is qualified so the model states what the documents do not establish.
     sufficiency = assess_evidence_sufficiency(normalized, hits)
+    typo_matched_evidence = False
+    if (
+        corrected_query
+        and corrected_query.strip().casefold() != normalized.strip().casefold()
+        and classify_question(corrected_query) == task_type
+    ):
+        # Allow genuine OOV typo fixes (e.g. "what is cdd" -> "what is ccd") to
+        # pass sufficiency and give the LLM a grounded hint without ever
+        # overwriting ``normalized`` or altering intent.
+        corrected_sufficiency = assess_evidence_sufficiency(corrected_query, hits)
+        orig_cov = float(sufficiency.get("term_coverage") or 0.0)
+        corr_cov = float(corrected_sufficiency.get("term_coverage") or 0.0)
+        if sufficiency.get("abstain") and not corrected_sufficiency.get("abstain"):
+            sufficiency = corrected_sufficiency
+            typo_matched_evidence = True
+        elif not corrected_sufficiency.get("abstain") and corr_cov > orig_cov:
+            typo_matched_evidence = True
     retrieval["evidence_sufficiency"] = {
         "state": sufficiency["state"], "best_similarity": sufficiency["best_similarity"],
         "term_coverage": sufficiency["term_coverage"], "anchor_coverage": sufficiency["anchor_coverage"],
@@ -3793,7 +4187,10 @@ def _answer_one_impl(question, indexed, owner_id, doc_types=None, response_mode=
         try:
             if not plan_fit["fits"]:
                 raise ValueError("Calculation prompt cannot fit without dropping a required document.")
-            plan_text = _safe_generate(plan_fit["prompt"], num_predict=110)
+            plan_remaining = _remaining_latency_budget(retrieval_started)
+            plan_timeout = max(1.0, plan_remaining) if plan_remaining is not None else None
+            with generation_timeout_override(plan_timeout):
+                plan_text = _safe_generate(plan_fit["prompt"], num_predict=110)
             calculation = apply_evidence_calculation_plan(plan_text, hits, normalized, len(hits))
             if calculation is not None:
                 display = f"{calculation['result']:.10g}"
@@ -3874,6 +4271,13 @@ def _answer_one_impl(question, indexed, owner_id, doc_types=None, response_mode=
             } - {""})
             if len(comp_docs) >= 2:
                 dynamic_doc_note = f"Distinct documents in <EVIDENCE>: {', '.join(comp_docs)}.\n"
+        if task_type == "comparison" or is_multi_doc_compare:
+            dynamic_doc_note += (
+                "Present only the key differences as 4-6 short bullet points with inline citations; "
+                "do not use tables, repeat shared text, or write separate long sections for each item.\n"
+            )
+        if typo_matched_evidence and corrected_query:
+            dynamic_doc_note += f"NOTE: Possible typo in QUESTION; retrieved evidence matches: {corrected_query}\n"
         completeness_line = (
             "List every relevant figure, year, entity, condition, and sub-part asked in QUESTION that appears in <EVIDENCE>; do not stop after mentioning only one item.\n"
             if (task_type in ("comparison", "scenario", "summary") or len(prompt_hits) >= 4)
@@ -3904,7 +4308,7 @@ def _answer_one_impl(question, indexed, owner_id, doc_types=None, response_mode=
         )
 
     required_doc_coverage = is_multi_doc_compare or is_broad_overview_compare
-    effective_max_tokens = _compute_output_token_budget(
+    output_budget_plan = _compute_output_token_budget_plan(
         mode_key=mode_key,
         mode_cfg=mode_cfg,
         ctx_cap=ctx_cap,
@@ -3916,11 +4320,14 @@ def _answer_one_impl(question, indexed, owner_id, doc_types=None, response_mode=
         subquestion_count=max(1, len(split_questions(normalized))),
         has_multiple_clauses=_has_multiple_query_clauses(normalized, question_analysis),
     )
+    effective_max_tokens = int(output_budget_plan["output_token_budget"])
+    retrieval["output_budget"] = output_budget_plan
+    fit_output_reserve = int(settings.max_output_tokens) if effective_max_tokens <= 0 else effective_max_tokens
     context_fit = _fit_evidence_hits_to_prompt(
         hits,
         _build_grounded_prompt,
         system_prompt=system_prompt,
-        max_tokens=effective_max_tokens,
+        max_tokens=fit_output_reserve,
         preserve_document_coverage=required_doc_coverage,
     )
     if not context_fit["fits"]:
@@ -3991,10 +4398,19 @@ def _answer_one_impl(question, indexed, owner_id, doc_types=None, response_mode=
         retrieval["prompt_context_budget"] = context_fit["budget"]
         retrieval["context_budget_trimmed"] = bool(retrieval["context_budget_dropped_chunks"])
         potential_conflicts = inspect_conflicts(hits).get("potential_conflicts") or []
+
+    max_latency_s = float(getattr(settings, "max_query_latency_seconds", 120.0) or 0.0)
+    elapsed_before_gen = time.perf_counter() - retrieval_started
+    remaining_gen_timeout = max(1.0, max_latency_s - elapsed_before_gen) if max_latency_s > 0 else None
+
     generation_started = time.perf_counter()
     generation_error = None
+    reset_last_generation_metadata()
+    _emit_stream_status("generating")
     try:
-        result = _safe_generate(prompt, num_predict=effective_max_tokens, system_prompt=system_prompt)
+        with generation_timeout_override(remaining_gen_timeout):
+            result = _safe_generate_stream(prompt, num_predict=effective_max_tokens, system_prompt=system_prompt)
+        _emit_stream_status("validating")
         retrieval["generation_seconds"] = round(time.perf_counter() - generation_started, 4)
         if not str(result or "").strip():
             generation_error = "Ollama returned an empty generation."
@@ -4003,13 +4419,55 @@ def _answer_one_impl(question, indexed, owner_id, doc_types=None, response_mode=
         generation_error = str(exc)
         logger.exception("Local generation failed")
         result = ""
+    gen_meta = get_last_generation_metadata()
+    completeness = _evaluate_answer_completeness(result, gen_meta, generation_error=generation_error)
+    retrieval["generation_metadata"] = {
+        "max_query_latency_seconds": max_latency_s if max_latency_s > 0 else None,
+        "generation_timeout_seconds": round(remaining_gen_timeout, 2) if remaining_gen_timeout is not None else None,
+        "original_fixed_output_cap": output_budget_plan.get("original_fixed_output_cap"),
+        "selected_output_cap": effective_max_tokens,
+        "planner_intent": output_budget_plan.get("intent"),
+        "estimated_complexity": output_budget_plan.get("complexity"),
+        "expected_answer_structure": output_budget_plan.get("expected_answer_type"),
+        "budget_selection_reason": output_budget_plan.get("budget_selection_reason"),
+        "fallback_used": bool(output_budget_plan.get("fallback_used")),
+        "fallback_reason": output_budget_plan.get("fallback_reason"),
+        "actual_output_tokens": gen_meta.get("eval_count"),
+        "prompt_eval_tokens": gen_meta.get("prompt_eval_count"),
+        "done": gen_meta.get("done"),
+        "done_reason": gen_meta.get("done_reason"),
+        "total_duration": gen_meta.get("total_duration"),
+        "truncated": completeness["truncated"],
+        "answer_complete": completeness["complete"],
+        "completion_category": completeness["completion_category"],
+        "completeness_reason": completeness["reason"],
+        "tokens_per_second": gen_meta.get("tokens_per_second"),
+        "eval_seconds": gen_meta.get("eval_seconds"),
+        "generation_latency_s": retrieval.get("generation_seconds"),
+        "query_classification_ms": output_budget_plan.get("classification_ms"),
+    }
     source_records = _source_records(hits)
     if generation_error:
+        is_timeout = _is_generation_timeout(generation_error)
+        retrieval["generation_error"] = generation_error[:500]
+        if is_timeout:
+            retrieval["failure_stage"] = "generation_timeout"
+            return {
+                "question": question,
+                "status": "processing_error",
+                "answer": (
+                    "The model timed out before completing this answer within the configured latency limit. "
+                    "Relevant passages were retrieved below—try again, ask a narrower question, or use a faster host."
+                ),
+                "sources": source_records,
+                "abstained": True,
+                "error": generation_error,
+                "retrieval": retrieval,
+            }
         fallback = _question_anchored_extractive_answer(normalized, hits)
         if fallback:
             result = fallback
             retrieval["generation_fallback"] = "verbatim_evidence"
-            retrieval["generation_error"] = generation_error[:500]
         else:
             retrieval["failure_stage"] = "generation"
             return {"question": question, "status": "processing_error",
@@ -4024,6 +4482,20 @@ def _answer_one_impl(question, indexed, owner_id, doc_types=None, response_mode=
     generation_text = _refine_generated_draft(normalized, result or "", hits)
     generation_validation = validate_citation_references(generation_text, len(hits), source_labels)
     generation_abstention = _is_abstention(generation_text)
+    if isinstance(retrieval.get("generation_metadata"), dict):
+        cite_valid = bool(generation_validation.get("valid", False))
+        refined_comp = _evaluate_answer_completeness(
+            generation_text,
+            gen_meta,
+            generation_error=generation_error,
+            citation_valid=cite_valid if (generation_text and not generation_abstention) else None,
+        )
+        retrieval["generation_metadata"].update({
+            "answer_complete": refined_comp["complete"],
+            "completion_category": refined_comp["completion_category"],
+            "completeness_reason": refined_comp["reason"],
+            "citation_validation_result": generation_validation,
+        })
     candidates = [{
         "stage": "extractive_generation_fallback" if retrieval.get("generation_fallback") else "generation",
         "text": generation_text,
@@ -4080,39 +4552,44 @@ def _answer_one_impl(question, indexed, owner_id, doc_types=None, response_mode=
             "Do not copy a refusal from an earlier draft.\n\n"
             f"QUESTION: {normalized}\n<EVIDENCE>\n{evidence}\n</EVIDENCE>\nANSWER:"
         )
-        recovery_started = time.perf_counter()
-        try:
-            recovery_text = _refine_generated_draft(
-                normalized, _safe_generate(recovery_prompt, num_predict=effective_max_tokens, system_prompt=system_prompt) or "", hits)
-            retrieval["generation_seconds"] = round(
-                float(retrieval.get("generation_seconds") or 0)
-                + time.perf_counter() - recovery_started, 4)
-            recovery_validation = validate_citation_references(
-                recovery_text, len(hits), source_labels)
-            recovery_abstention = _is_abstention(recovery_text)
-            recovery_placeholder = bool(re.search(
-                r"(?:\$|€|£|¥|₹)\s*([XYZABC])\1+\b|\b(?:XX|YY|ZZ)\s*(?:%|million|billion|thousand)\b|\[(?:amount|value|placeholder)\]",
-                recovery_text or "",
-            ))
-            candidates.append({
-                "stage": "evidence_recovery",
-                "text": recovery_text,
-                "validation": recovery_validation,
-                "abstention": recovery_abstention,
-            })
-            if not recovery_abstention and not (placeholder_draft and recovery_placeholder):
-                result = recovery_text
-                generation_text = recovery_text
-                generation_validation = recovery_validation
-                generation_abstention = False
-            else:
+        recovery_remaining = _remaining_latency_budget(retrieval_started)
+        if recovery_remaining is not None and recovery_remaining <= 5.0:
+            retrieval["failure_stage"] = retrieval.get("failure_stage") or "recovery_latency_budget"
+        else:
+            recovery_started = time.perf_counter()
+            try:
+                with generation_timeout_override(recovery_remaining):
+                    recovery_text = _refine_generated_draft(
+                        normalized, _safe_generate(recovery_prompt, num_predict=effective_max_tokens, system_prompt=system_prompt) or "", hits)
+                retrieval["generation_seconds"] = round(
+                    float(retrieval.get("generation_seconds") or 0)
+                    + time.perf_counter() - recovery_started, 4)
+                recovery_validation = validate_citation_references(
+                    recovery_text, len(hits), source_labels)
+                recovery_abstention = _is_abstention(recovery_text)
+                recovery_placeholder = bool(re.search(
+                    r"(?:\$|€|£|¥|₹)\s*([XYZABC])\1+\b|\b(?:XX|YY|ZZ)\s*(?:%|million|billion|thousand)\b|\[(?:amount|value|placeholder)\]",
+                    recovery_text or "",
+                ))
+                candidates.append({
+                    "stage": "evidence_recovery",
+                    "text": recovery_text,
+                    "validation": recovery_validation,
+                    "abstention": recovery_abstention,
+                })
+                if not recovery_abstention and not (placeholder_draft and recovery_placeholder):
+                    result = recovery_text
+                    generation_text = recovery_text
+                    generation_validation = recovery_validation
+                    generation_abstention = False
+                else:
+                    retrieval["answer_recovery_succeeded"] = False
+            except Exception:
+                retrieval["generation_seconds"] = round(
+                    float(retrieval.get("generation_seconds") or 0)
+                    + time.perf_counter() - recovery_started, 4)
                 retrieval["answer_recovery_succeeded"] = False
-        except Exception:
-            retrieval["generation_seconds"] = round(
-                float(retrieval.get("generation_seconds") or 0)
-                + time.perf_counter() - recovery_started, 4)
-            retrieval["answer_recovery_succeeded"] = False
-            logger.exception("Evidence-based refusal recovery failed")
+                logger.exception("Evidence-based refusal recovery failed")
 
     # Citation-only repair: one bounded attempt, triggered only for a
     # substantive draft whose citations are missing or invalid. The repair
@@ -4160,23 +4637,27 @@ def _answer_one_impl(question, indexed, owner_id, doc_types=None, response_mode=
             "DRAFT:\n" + generation_text + "\n\n"
             "EVIDENCE:\n" + compact_evidence
         )
-        try:
-            repair_started = time.perf_counter()
-            repaired_text = _refine_generated_draft(
-                normalized, _safe_generate(repair_prompt, num_predict=effective_max_tokens, system_prompt=system_prompt) or "", hits)
-            retrieval["generation_seconds"] = round(
-                float(retrieval.get("generation_seconds") or 0)
-                + time.perf_counter() - repair_started, 4
-            )
-            candidates.append({
-                "stage": "citation_repair",
-                "text": repaired_text or "",
-                "validation": validate_citation_references(repaired_text or "", len(hits), source_labels),
-                "abstention": _is_abstention(repaired_text),
-            })
-        except Exception:
-            logger.exception("Citation repair generation failed")
-            retrieval["answer_recovery_succeeded"] = False
+        repair_remaining = _remaining_latency_budget(retrieval_started)
+        if repair_remaining is not None and repair_remaining <= 5.0:
+            retrieval["failure_stage"] = retrieval.get("failure_stage") or "citation_repair_latency_budget"
+        else:
+            try:
+                repair_started = time.perf_counter()
+                with generation_timeout_override(repair_remaining):
+                    repaired_text = _refine_generated_draft(
+                        normalized, _safe_generate(repair_prompt, num_predict=effective_max_tokens, system_prompt=system_prompt) or "", hits)
+                retrieval["generation_seconds"] = round(
+                    float(retrieval.get("generation_seconds") or 0)
+                    + time.perf_counter() - repair_started, 4)
+                candidates.append({
+                    "stage": "citation_repair",
+                    "text": repaired_text or "",
+                    "validation": validate_citation_references(repaired_text or "", len(hits), source_labels),
+                    "abstention": _is_abstention(repaired_text),
+                })
+            except Exception:
+                logger.exception("Citation repair generation failed")
+                retrieval["answer_recovery_succeeded"] = False
 
     # If Ollama produced only refusals or unusable citations, prefer a short
     # exact sentence from retrieved evidence over a generic pipeline error.
@@ -4369,13 +4850,27 @@ def _answer_one_impl(question, indexed, owner_id, doc_types=None, response_mode=
         # original draft remains diagnostic-only and is never promoted itself.
         for attempt in (1, 2):
             verification_started = time.perf_counter()
+            verify_remaining = (
+                max_latency_s - (time.perf_counter() - retrieval_started)
+                if max_latency_s > 0 else None
+            )
+            if verify_remaining is not None and verify_remaining <= 2.0:
+                retrieval["verification_seconds"] = 0.0
+                retrieval["failure_stage"] = "verification_latency_budget"
+                verification = {"checked": False, "passed": False, "error": "latency budget exhausted before verification"}
+                break
             try:
                 verifier_diagnostics = {}
-                verification = {"checked": True,
-                                "passed": bool(_verify_answer(
-                                    normalized, evidence, result, verifier_diagnostics))}
+                with generation_timeout_override(verify_remaining):
+                    verification = {"checked": True,
+                                    "passed": bool(_verify_answer(
+                                        normalized, evidence, result, verifier_diagnostics))}
                 if verifier_diagnostics.get("verdict"):
                     verification["verdict"] = verifier_diagnostics["verdict"]
+                if verifier_diagnostics.get("status"):
+                    verification["status"] = verifier_diagnostics["status"]
+                if verifier_diagnostics.get("inconclusive_reason"):
+                    verification["inconclusive_reason"] = verifier_diagnostics["inconclusive_reason"]
                 retrieval["verification_seconds"] = round(
                     time.perf_counter() - verification_started, 4)
             except Exception as exc:
@@ -4384,13 +4879,18 @@ def _answer_one_impl(question, indexed, owner_id, doc_types=None, response_mode=
                 # verifier must never turn an unchecked draft into a successful answer.
                 logger.exception("Local answer verification failed; withholding unverified draft")
                 verification = {"checked": False, "passed": False, "error": str(exc)}
+            is_inconclusive = (
+                verification.get("status") == VERDICT_INCONCLUSIVE
+                or not _verdict_is_conclusive(verification.get("verdict"))
+            )
             if (verification.get("checked") and not verification.get("passed")
-                    and not _verdict_is_conclusive(verification.get("verdict"))
+                    and is_inconclusive
                     and _draft_lexically_supported(result, hits)):
-                # The verifier replied with prose instead of a decision. Resolve
+                # The verifier replied with prose/ambiguity instead of a decision. Resolve
                 # it deterministically rather than reporting a pipeline failure
                 # for a correctly cited answer.
                 verification = {"checked": True, "passed": True,
+                                "status": VERDICT_INCONCLUSIVE,
                                 "verdict": "LEXICAL_SUPPORT_FALLBACK"}
             if verification.get("checked") and verification.get("passed"):
                 break
@@ -4402,7 +4902,7 @@ def _answer_one_impl(question, indexed, owner_id, doc_types=None, response_mode=
                 break
             # A verifier rejection must not be overridden by word overlap.
             retrieval["answer_recovery_attempted"] = True
-            retry_prompt = (
+            retry_prefix = (
                 "RETRY: Re-read the EVIDENCE below and answer the QUESTION directly, using only the "
                 "evidence. If the QUESTION's topic appears anywhere in the EVIDENCE, describe what the "
                 "EVIDENCE says about it; do not write that the documents do not discuss the topic. Keep "
@@ -4410,12 +4910,42 @@ def _answer_one_impl(question, indexed, owner_id, doc_types=None, response_mode=
                 "QUESTION, give that part and state precisely which part is not in the documents. If it "
                 "asks for a list, copy every distinct listed item from the evidence and do not summarize or omit any. End "
                 "every factual sentence with the evidence number(s) in brackets - the small numbers "
-                "before each passage, not the page numbers.\n\n" + prompt
+                "before each passage, not the page numbers.\n\n"
             )
+            retry_prompt = retry_prefix + prompt
+            from app.retrieval.ollama import validate_prompt_context_budget
+            retry_budget = validate_prompt_context_budget(
+                retry_prompt, system_prompt or "", max_output_tokens=fit_output_reserve
+            )
+            if not retry_budget["within_budget"]:
+                retry_fit = _fit_evidence_hits_to_prompt(
+                    hits,
+                    lambda ev, ph: retry_prefix + _build_grounded_prompt(ev, ph),
+                    system_prompt=system_prompt,
+                    max_tokens=fit_output_reserve,
+                    preserve_document_coverage=required_doc_coverage,
+                )
+                if retry_fit.get("fits") and retry_fit.get("prompt"):
+                    retry_prompt = retry_fit["prompt"]
+                    retrieval["retry_context_budget_dropped_chunks"] = retry_fit.get("dropped_chunks", 0)
+                else:
+                    # Keep within budget safely instead of crashing Ollama with a context overflow.
+                    retrieval["answer_recovery_succeeded"] = False
+                    retrieval["failure_stage"] = "retry_context_budget"
+                    break
+            retry_remaining = (
+                max_latency_s - (time.perf_counter() - retrieval_started)
+                if max_latency_s > 0 else None
+            )
+            if retry_remaining is not None and retry_remaining <= 5.0:
+                retrieval["answer_recovery_succeeded"] = False
+                retrieval["failure_stage"] = "retry_latency_budget"
+                break
             try:
                 retry_started = time.perf_counter()
-                retry_text = _refine_generated_draft(
-                    normalized, _safe_generate(retry_prompt, num_predict=effective_max_tokens, system_prompt=system_prompt) or "", hits)
+                with generation_timeout_override(retry_remaining):
+                    retry_text = _refine_generated_draft(
+                        normalized, _safe_generate(retry_prompt, num_predict=effective_max_tokens, system_prompt=system_prompt) or "", hits)
                 retrieval["generation_seconds"] = round(
                     float(retrieval.get("generation_seconds") or 0)
                     + time.perf_counter() - retry_started, 4)
@@ -4545,25 +5075,30 @@ def _answer_one_impl(question, indexed, owner_id, doc_types=None, response_mode=
                     "with inline citations [1], [2], etc. Do not compute or infer any new numbers.\n\n"
                     f"QUESTION:\n{normalized}\n\nEVIDENCE:\n{compact_ev}"
                 )
-                try:
-                    num_retry_started = time.perf_counter()
-                    num_retry_raw = _safe_generate(num_retry_prompt, num_predict=effective_max_tokens, system_prompt=system_prompt) or ""
-                    retrieval["generation_seconds"] = round(
-                        float(retrieval.get("generation_seconds") or 0)
-                        + time.perf_counter() - num_retry_started,
-                        4,
-                    )
-                    num_retry_ref = _refine_generated_draft(normalized, num_retry_raw, hits)
-                    num_retry_cite = validate_citation_references(num_retry_ref, len(hits), source_labels)
-                    num_retry_val = validate_numeric_claims(num_retry_ref, hits, question=normalized)
-                    if num_retry_cite.get("references_valid") and num_retry_val.get("valid") and _classify_draft(num_retry_ref) == "substantive":
-                        result = num_retry_ref
-                        citation_validation = num_retry_cite
-                        numeric_validation = num_retry_val
-                        retrieval["numeric_retry_succeeded"] = True
-                        retrieval["numeric_claim_validation"] = numeric_validation
-                except Exception:
-                    logger.debug("Numeric retry generation failed", exc_info=True)
+                num_retry_remaining = _remaining_latency_budget(retrieval_started)
+                if num_retry_remaining is not None and num_retry_remaining <= 5.0:
+                    retrieval["failure_stage"] = retrieval.get("failure_stage") or "numeric_retry_latency_budget"
+                else:
+                    try:
+                        num_retry_started = time.perf_counter()
+                        with generation_timeout_override(num_retry_remaining):
+                            num_retry_raw = _safe_generate(num_retry_prompt, num_predict=effective_max_tokens, system_prompt=system_prompt) or ""
+                        retrieval["generation_seconds"] = round(
+                            float(retrieval.get("generation_seconds") or 0)
+                            + time.perf_counter() - num_retry_started,
+                            4,
+                        )
+                        num_retry_ref = _refine_generated_draft(normalized, num_retry_raw, hits)
+                        num_retry_cite = validate_citation_references(num_retry_ref, len(hits), source_labels)
+                        num_retry_val = validate_numeric_claims(num_retry_ref, hits, question=normalized)
+                        if num_retry_cite.get("references_valid") and num_retry_val.get("valid") and _classify_draft(num_retry_ref) == "substantive":
+                            result = num_retry_ref
+                            citation_validation = num_retry_cite
+                            numeric_validation = num_retry_val
+                            retrieval["numeric_retry_succeeded"] = True
+                            retrieval["numeric_claim_validation"] = numeric_validation
+                    except Exception:
+                        logger.debug("Numeric retry generation failed", exc_info=True)
         if not numeric_validation.get("valid"):
             fallback = _question_anchored_extractive_answer(normalized, hits)
             fallback_cite = validate_citation_references(fallback or "", len(hits), source_labels) if fallback else {}

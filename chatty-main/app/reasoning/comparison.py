@@ -21,7 +21,6 @@ from app.reasoning.normalization import (
     extract_report_publication_year,
     normalize_period,
     parse_numeric_value,
-    period_year,
 )
 
 logger = logging.getLogger(__name__)
@@ -32,17 +31,6 @@ STATUS_VERIFICATION_PENDING = "document_verification_pending"
 STATUS_MISSING_IN_SOURCE = "missing_in_source"
 STATUS_CONFLICTING_EVIDENCE = "conflicting_evidence"
 STATUS_INSUFFICIENT_EVIDENCE = "insufficient_evidence"
-
-# Retain existing prompt instructions for full backward compatibility
-def comparison_instructions() -> str:
-    return (
-        "Compare requested items using the same criteria. Cite evidence for each side, "
-        "mark missing criteria as 'not found in the supplied documents', and do not treat "
-        "missing information as proof that a feature or rule does not exist."
-    )
-
-
-_PERIOD_PATTERN = PERIOD_PATTERN
 
 _NUMERIC_FIELD_PATTERN = re.compile(
     r"(?P<field>[A-Za-z][A-Za-z0-9\s/_\-]{2,45}?)\s*(?::|=|\bis\b|\bwas\b|\bof\b)\s*"

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowUp,
-  LoaderCircle,
+  Square,
   ShieldCheck,
   HardDrive,
   BookOpen,
@@ -13,13 +13,11 @@ export default function Composer({
   question,
   setQuestion,
   onSend,
+  onStop,
   isSending,
   canAsk,
   scopeMode,
   setScopeMode,
-  responseMode,
-  setResponseMode,
-  responseModes,
   indexedDocs,
   activeIds,
   onSelectDoc,
@@ -201,14 +199,27 @@ export default function Composer({
                 <Paperclip size={15} />
               </button>
             )}
-            <button
-              type="submit"
-              className="action-btn send-action-btn"
-              disabled={!canAsk || isSending || !question.trim()}
-              title={isSending ? 'Generating response…' : 'Send query'}
-            >
-              {isSending ? <LoaderCircle className="spin-icon" size={15} /> : <ArrowUp size={16} />}
-            </button>
+            {isSending && onStop ? (
+              <button
+                type="button"
+                className="chat-stop-btn"
+                onClick={onStop}
+                title="Stop response generation"
+                aria-label="Stop response generation"
+              >
+                <Square size={10} className="stop-icon" />
+                <span>Stop</span>
+              </button>
+            ) : (
+              <button
+                type="submit"
+                className="action-btn send-action-btn"
+                disabled={!canAsk || isSending || !question.trim()}
+                title="Send query"
+              >
+                <ArrowUp size={16} />
+              </button>
+            )}
           </div>
         </div>
       </form>

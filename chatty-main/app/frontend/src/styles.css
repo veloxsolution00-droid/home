@@ -1272,38 +1272,7 @@ button:disabled {
 .claim-status.refuted { color: var(--color-bad); }
 .claim-text { font-size: 12px; color: var(--text-secondary); margin: 3px 0 0; }
 
-/* Thinking State */
-.thinking-bubble {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 12px;
-  border-radius: 8px;
-  background: var(--bg-surface-hover);
-  width: fit-content;
-}
-
-.thinking-pulse {
-  display: flex;
-  gap: 4px;
-}
-
-.thinking-pulse span {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--accent-blue);
-  animation: dotPulse 1.2s infinite ease-in-out;
-}
-
-.thinking-pulse span:nth-child(2) { animation-delay: 0.2s; }
-.thinking-pulse span:nth-child(3) { animation-delay: 0.4s; }
-
-.thinking-label {
-  font-size: 12.5px;
-  color: var(--text-muted);
-  font-style: italic;
-}
+/* Thinking State removed — streaming message displays live status directly */
 
 .chat-stop-btn {
   display: inline-flex;
@@ -2375,30 +2344,6 @@ button:disabled {
   box-shadow: 0 0 18px rgba(59, 130, 246, 0.35);
 }
 
-.thinking-cube-3d {
-  width: 16px;
-  height: 16px;
-  perspective: 120px;
-  display: grid;
-  place-items: center;
-}
-
-.thinking-cube-3d span {
-  display: block;
-  width: 11px;
-  height: 11px;
-  border-radius: 3px;
-  background: linear-gradient(135deg, var(--accent-blue), var(--accent-cyan));
-  box-shadow: 0 0 10px rgba(59, 130, 246, 0.55);
-  animation: cubeSpin3D 1.8s infinite ease-in-out;
-}
-
-@keyframes cubeSpin3D {
-  0% { transform: rotateX(0deg) rotateY(0deg); }
-  50% { transform: rotateX(180deg) rotateY(180deg); }
-  100% { transform: rotateX(360deg) rotateY(360deg); }
-}
-
 /* Glass Surfaces on Library, Queue & Progress Shimmer */
 .metric-card,
 .content-container-card,
@@ -2447,7 +2392,6 @@ button:disabled {
 @media (prefers-reduced-motion: reduce) {
   .orb-ring-3d,
   .spatial-aurora,
-  .thinking-cube-3d span,
   .progress-bar-fill {
     animation: none !important;
   }

@@ -1,4 +1,5 @@
 """Ollama client with actionable diagnostics for local model failures."""
+import json
 import logging
 import math
 import os
@@ -362,7 +363,10 @@ def build_generation_options(num_predict=None, model_context_tokens=None, base_u
     if base_url and validate_loopback_url(base_url):
         cpu_cap = max(2, int(os.cpu_count() or 4))
         options["num_thread"] = max(1, min(int(getattr(settings, "llm_threads", 3) or 3), cpu_cap))
-    if cap:
+    if cap is not None and int(cap) <= 0:
+        # -1 tells Ollama to stop naturally on EOS with no artificial output cap
+        options["num_predict"] = -1
+    elif cap:
         options["num_predict"] = max(1, int(cap))
     return options
 
@@ -372,7 +376,8 @@ def validate_prompt_context_budget(prompt: str, system_prompt: str = "", max_out
     ctx_limit = max(512, int(settings.model_context_tokens))
     chars_per_tok = max(1.0, float(getattr(settings, "context_chars_per_token", 2.6) or 2.6))
     safety_tokens = max(0, int(getattr(settings, "context_safety_tokens", 400) or 0))
-    out_tokens = int(settings.answer_max_tokens if max_output_tokens is None else max_output_tokens)
+    raw_out = settings.answer_max_tokens if max_output_tokens is None else max_output_tokens
+    out_tokens = int(settings.max_output_tokens if int(raw_out) <= 0 else raw_out)
     prompt_chars = len(str(prompt or "")) + len(str(system_prompt or ""))
     estimated_input_tokens = math.ceil(prompt_chars / chars_per_tok)
     total_reserved = estimated_input_tokens + out_tokens + safety_tokens
@@ -565,6 +570,8 @@ def status():
             "embedding_model_available": False,
             "error": str(exc),
         }
+    timeout_override = _GENERATION_TIMEOUT_OVERRIDE.get()
+    effective_timeout = min(float(settings.timeout), float(timeout_override)) if timeout_override else settings.timeout
     if llm_backend == "llama_cpp":
         try:
             r = _ollama_get(f"{base_url}/health", timeout=_lan_timeout(10.0))
@@ -946,6 +953,34 @@ def embed_query(text):
 _MODEL_KEEP_ALIVE = "30m"
 
 
+from contextlib import contextmanager
+from contextvars import ContextVar
+
+_LAST_GENERATION_META: ContextVar[dict | None] = ContextVar("last_generation_meta", default=None)
+_GENERATION_TIMEOUT_OVERRIDE: ContextVar[float | None] = ContextVar("generation_timeout_override", default=None)
+
+
+@contextmanager
+def generation_timeout_override(timeout_seconds: float | None):
+    """Temporarily cap HTTP generation timeout for the active request context."""
+    token = _GENERATION_TIMEOUT_OVERRIDE.set(
+        max(1.0, float(timeout_seconds)) if timeout_seconds is not None and float(timeout_seconds) > 0 else None
+    )
+    try:
+        yield
+    finally:
+        _GENERATION_TIMEOUT_OVERRIDE.reset(token)
+
+
+def reset_last_generation_metadata() -> None:
+    _LAST_GENERATION_META.set(None)
+
+
+def get_last_generation_metadata() -> dict:
+    meta = _LAST_GENERATION_META.get()
+    return dict(meta) if isinstance(meta, dict) else {}
+
+
 def _configured_keep_alive() -> int | str:
     raw = str(getattr(settings, "ollama_keep_alive", _MODEL_KEEP_ALIVE) or _MODEL_KEEP_ALIVE).strip()
     if raw == "-1":
@@ -982,6 +1017,8 @@ def generate(prompt, num_predict=None, model=None, format=None, system_prompt=No
         raise OllamaUnavailableError(
             "The prompt exceeds the configured model context budget. Reduce the evidence scope and retry."
         )
+    timeout_override = _GENERATION_TIMEOUT_OVERRIDE.get()
+    effective_timeout = min(float(settings.timeout), float(timeout_override)) if timeout_override else settings.timeout
     if llm_backend == "llama_cpp":
         if bool(getattr(settings, "require_remote_ollama", True)):
             raise OllamaUnavailableError(
@@ -1003,14 +1040,32 @@ def generate(prompt, num_predict=None, model=None, format=None, system_prompt=No
             "cache_prompt": True,
             "stream": False,
         }
-        if cap:
+        if cap is not None and int(cap) > 0:
             payload["max_tokens"] = max(1, int(cap))
         if format == "json":
             payload["response_format"] = {"type": "json_object"}
         with _model_slot("generation"):
-            result = _request_model(target_model, "/v1/chat/completions", payload, settings.timeout)
+            result = _request_model(target_model, "/v1/chat/completions", payload, effective_timeout)
         choices = result.get("choices") or []
         content = ((choices[0].get("message") or {}).get("content") or "") if choices else ""
+        finish_reason = (choices[0].get("finish_reason") if choices else None) or None
+        usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
+        completion_tokens = usage.get("completion_tokens")
+        prompt_tokens = usage.get("prompt_tokens")
+        _LAST_GENERATION_META.set({
+            "backend": "llama_cpp",
+            "model": target_model,
+            "num_predict": int(cap) if cap is not None else None,
+            "done": finish_reason is not None,
+            "done_reason": finish_reason,
+            "truncated": str(finish_reason or "").lower() == "length",
+            "eval_count": int(completion_tokens) if completion_tokens is not None else None,
+            "prompt_eval_count": int(prompt_tokens) if prompt_tokens is not None else None,
+            "eval_seconds": None,
+            "prompt_eval_seconds": None,
+            "load_seconds": None,
+            "tokens_per_second": None,
+        })
         if not content:
             raise OllamaUnavailableError(f"llama-server returned an empty response for '{target_model}'.")
         return content.strip()
@@ -1028,10 +1083,145 @@ def generate(prompt, num_predict=None, model=None, format=None, system_prompt=No
             target_model,
             "/api/generate",
             ollama_payload,
-            settings.timeout,
+            effective_timeout,
         )
     if "response" not in result:
         raise OllamaUnavailableError(
             f"Ollama returned no generated response for '{target_model}'."
         )
+    eval_count = result.get("eval_count")
+    prompt_eval_count = result.get("prompt_eval_count")
+    eval_ns = result.get("eval_duration") or 0
+    prompt_eval_ns = result.get("prompt_eval_duration") or 0
+    load_ns = result.get("load_duration") or 0
+    total_ns = result.get("total_duration") or 0
+    eval_s = round(eval_ns / 1e9, 4) if eval_ns else None
+    tps = round(float(eval_count) / (eval_ns / 1e9), 2) if (eval_count and eval_ns) else None
+    done_reason = result.get("done_reason")
+    _LAST_GENERATION_META.set({
+        "backend": "ollama",
+        "model": target_model,
+        "num_predict": int(cap) if cap is not None else None,
+        "done": result.get("done") if "done" in result else None,
+        "done_reason": done_reason,
+        "truncated": str(done_reason or "").lower() == "length",
+        "eval_count": int(eval_count) if eval_count is not None else None,
+        "prompt_eval_count": int(prompt_eval_count) if prompt_eval_count is not None else None,
+        "eval_duration": int(eval_ns) if eval_ns else None,
+        "total_duration": int(total_ns) if total_ns else None,
+        "eval_seconds": eval_s,
+        "prompt_eval_seconds": round(prompt_eval_ns / 1e9, 4) if prompt_eval_ns else None,
+        "load_seconds": round(load_ns / 1e9, 4) if load_ns else None,
+        "total_seconds": round(total_ns / 1e9, 4) if total_ns else None,
+        "tokens_per_second": tps,
+    })
     return result["response"].strip()
+
+
+def generate_stream(prompt, num_predict=None, model=None, system_prompt=None, on_token=None):
+    """Stream tokens from Ollama /api/generate while preserving metadata and budget checks."""
+    llm_backend = str(getattr(settings, "llm_backend", "ollama") or "ollama").strip().lower()
+    if llm_backend != "ollama" or on_token is None:
+        text = generate(prompt, num_predict=num_predict, model=model, system_prompt=system_prompt)
+        if on_token is not None and text:
+            on_token(text)
+        return text
+
+    target_model = model or settings.generation_model
+    cap = settings.answer_max_tokens if num_predict is None else num_predict
+    ctx_needed = int(settings.model_context_tokens)
+    base_url = _resolve_ollama_base_url()
+    is_local = "127.0.0.1" in base_url or "localhost" in base_url
+    target_label = "Local Ollama" if is_local else "Remote GPU Ollama"
+    options = build_generation_options(num_predict=cap, model_context_tokens=ctx_needed, base_url=base_url)
+    budget = validate_prompt_context_budget(prompt, system_prompt or "", max_output_tokens=cap)
+    if not budget["within_budget"]:
+        raise OllamaUnavailableError(
+            "The prompt exceeds the configured model context budget. Reduce the evidence scope and retry."
+        )
+    timeout_override = _GENERATION_TIMEOUT_OVERRIDE.get()
+    effective_timeout = min(float(settings.timeout), float(timeout_override)) if timeout_override else settings.timeout
+    ollama_payload = {
+        "model": target_model,
+        "prompt": prompt,
+        "stream": True,
+        "keep_alive": _configured_keep_alive(),
+        "options": options,
+        **({"system": system_prompt} if system_prompt else {}),
+    }
+
+    chunks: list[str] = []
+    final_meta: dict = {}
+    with _model_slot("generation"):
+        try:
+            with _ollama_post(
+                f"{base_url}/api/generate",
+                json=ollama_payload,
+                timeout=_lan_timeout(effective_timeout),
+                stream=True,
+            ) as response:
+                if response.status_code == 404:
+                    raise OllamaUnavailableError(
+                        f"{target_label} at {base_url} could not find model '{target_model}'."
+                    )
+                response.raise_for_status()
+                for raw_line in response.iter_lines(decode_unicode=True):
+                    if not raw_line:
+                        continue
+                    item = json.loads(raw_line)
+                    if item.get("error"):
+                        raise OllamaUnavailableError(
+                            f"{target_label} returned an error for '{target_model}': {item['error']}"
+                        )
+                    delta = item.get("response") or ""
+                    if delta:
+                        chunks.append(delta)
+                        on_token(delta)
+                    if item.get("done"):
+                        final_meta = item
+                        break
+        except OllamaUnavailableError:
+            raise
+        except requests.Timeout as exc:
+            raise OllamaUnavailableError(
+                f"{target_label} at {base_url} timed out while using model '{target_model}' after {effective_timeout} seconds. "
+                f"Original error: {exc}"
+            ) from exc
+        except requests.ConnectionError as exc:
+            hint = "Ensure Ollama is running locally." if is_local else "Check OLLAMA_HOST (.env) and Wi-Fi connection."
+            raise OllamaUnavailableError(
+                f"Cannot connect to {target_label} at {base_url}. {hint} Original error: {exc}"
+            ) from exc
+        except requests.HTTPError as exc:
+            detail = exc.response.text[:700] if exc.response is not None else str(exc)
+            raise OllamaUnavailableError(
+                f"{target_label} returned an HTTP error for model '{target_model}': {detail}"
+            ) from exc
+
+    eval_count = final_meta.get("eval_count")
+    prompt_eval_count = final_meta.get("prompt_eval_count")
+    eval_ns = final_meta.get("eval_duration") or 0
+    prompt_eval_ns = final_meta.get("prompt_eval_duration") or 0
+    load_ns = final_meta.get("load_duration") or 0
+    total_ns = final_meta.get("total_duration") or 0
+    eval_s = round(eval_ns / 1e9, 4) if eval_ns else None
+    tps = round(float(eval_count) / (eval_ns / 1e9), 2) if (eval_count and eval_ns) else None
+    done_reason = final_meta.get("done_reason")
+    _LAST_GENERATION_META.set({
+        "backend": "ollama",
+        "model": target_model,
+        "num_predict": int(cap) if cap is not None else None,
+        "done": final_meta.get("done") if "done" in final_meta else None,
+        "done_reason": done_reason,
+        "truncated": str(done_reason or "").lower() == "length",
+        "eval_count": int(eval_count) if eval_count is not None else None,
+        "prompt_eval_count": int(prompt_eval_count) if prompt_eval_count is not None else None,
+        "eval_duration": int(eval_ns) if eval_ns else None,
+        "total_duration": int(total_ns) if total_ns else None,
+        "eval_seconds": eval_s,
+        "prompt_eval_seconds": round(prompt_eval_ns / 1e9, 4) if prompt_eval_ns else None,
+        "load_seconds": round(load_ns / 1e9, 4) if load_ns else None,
+        "total_seconds": round(total_ns / 1e9, 4) if total_ns else None,
+        "tokens_per_second": tps,
+    })
+    return "".join(chunks).strip()

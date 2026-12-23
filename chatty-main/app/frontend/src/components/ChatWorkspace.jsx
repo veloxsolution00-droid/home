@@ -5,8 +5,7 @@ import {
   Zap,
   Gauge,
   ShieldCheck,
-  Sparkles,
-  Square
+  Sparkles
 } from 'lucide-react'
 import Orb from './Orb.jsx'
 import ChatMessage from './ChatMessage.jsx'
@@ -24,9 +23,6 @@ export default function ChatWorkspace({
   canAsk,
   scopeMode,
   setScopeMode,
-  responseMode,
-  setResponseMode,
-  responseModes,
   indexedDocs,
   indexedChunks,
   activeIds,
@@ -87,50 +83,6 @@ export default function ChatWorkspace({
             {messages.map((m, idx) => (
               <ChatMessage key={idx} message={m} theme={theme} />
             ))}
-
-            {isSending && (
-              <motion.div
-                className="message-item assistant-message-item thinking-item"
-                initial={{ opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.25 }}
-              >
-                <div className="message-inner">
-                  <div className="message-avatar-wrap">
-                    <div className="assistant-avatar assistant-avatar-active">
-                      <img
-                        src={theme === 'dark' ? logoLight : logoDark}
-                        alt="DOC AI"
-                        className="assistant-avatar-img"
-                      />
-                    </div>
-                  </div>
-                  <div className="message-content-wrap">
-                    <div className="thinking-bubble">
-                      <div className="thinking-cube-3d" aria-hidden="true">
-                        <span />
-                      </div>
-                      <div className="thinking-pulse">
-                        <span /><span /><span />
-                      </div>
-                      <span className="thinking-label">
-                        Searching evidence &amp; verifying citations…
-                      </span>
-                      {/* Only one Stop button: in the chat thinking bubble itself */}
-                      <button
-                        type="button"
-                        className="chat-stop-btn"
-                        onClick={onStop}
-                        title="Stop response generation"
-                      >
-                        <Square size={10} className="stop-icon" />
-                        <span>Stop</span>
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </motion.div>
-            )}
             <div ref={chatBottomRef} />
           </div>
         )}
@@ -141,13 +93,11 @@ export default function ChatWorkspace({
         question={question}
         setQuestion={setQuestion}
         onSend={onSend}
+        onStop={onStop}
         isSending={isSending}
         canAsk={canAsk}
         scopeMode={scopeMode}
         setScopeMode={setScopeMode}
-        responseMode={responseMode}
-        setResponseMode={setResponseMode}
-        responseModes={responseModes}
         indexedDocs={indexedDocs}
         activeIds={activeIds}
         onSelectDoc={onSelectDoc}

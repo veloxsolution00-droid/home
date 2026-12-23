@@ -332,25 +332,6 @@ def log_recovery_event(severity, event_type, details, document_id=None):
             (datetime.now(timezone.utc).isoformat(), severity, document_id, event_type, str(details))
         )
 
-def create_deletion_operation(operation_id, document_id):
-    from datetime import datetime, timezone
-    now = datetime.now(timezone.utc).isoformat()
-    with transaction() as conn:
-        conn.execute("INSERT INTO deletion_operations VALUES(?,?,?,?,?,?)",
-                     (operation_id, document_id, "pending", now, now, None))
-
-def update_deletion_operation(operation_id, status, error=None):
-    from datetime import datetime, timezone
-    with transaction() as conn:
-        conn.execute("UPDATE deletion_operations SET status=?,updated_at=?,error=? WHERE operation_id=?",
-                     (status, datetime.now(timezone.utc).isoformat(), error, operation_id))
-
-def pending_deletions():
-    with connect() as conn:
-        return [dict(r) for r in conn.execute(
-            "SELECT * FROM deletion_operations WHERE status!='complete' ORDER BY created_at"
-        ).fetchall()]
-
 def recovery_events(limit=100):
     with connect() as conn:
         return [dict(r) for r in conn.execute(
@@ -848,44 +829,6 @@ def indexed_lexical_statistics(terms):
             return 0, {}
         raise
 
-
-def save_chat_session(
-    session_id: str,
-    owner_id: str = "local",
-    scope_mode: str = "collection",
-    scope_fingerprint: str = "",
-    document_ids: list[str] | None = None,
-    last_message: str = "",
-    messages: list[dict] | None = None,
-) -> dict:
-    """Create or update a persistent chat session."""
-    import json
-    now = datetime.now(timezone.utc).isoformat()
-    doc_ids_json = json.dumps(list(document_ids or []))
-    msgs_json = json.dumps(list(messages or []))
-
-    with transaction() as conn:
-        conn.execute(
-            """
-            INSERT INTO chat_sessions (
-                session_id, owner_id, scope_mode, scope_fingerprint,
-                document_ids_json, last_message, messages_json, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(session_id) DO UPDATE SET
-                owner_id=excluded.owner_id,
-                scope_mode=excluded.scope_mode,
-                scope_fingerprint=excluded.scope_fingerprint,
-                document_ids_json=excluded.document_ids_json,
-                last_message=excluded.last_message,
-                messages_json=excluded.messages_json,
-                updated_at=excluded.updated_at
-            """,
-            (
-                session_id, owner_id, scope_mode, scope_fingerprint,
-                doc_ids_json, last_message, msgs_json, now, now
-            ),
-        )
-    return get_chat_session(session_id, owner_id=owner_id)
 
 
 def append_chat_session_messages(

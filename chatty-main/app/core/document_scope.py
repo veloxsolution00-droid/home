@@ -8,7 +8,6 @@ and verification boundaries are strictly bounded to authorized documents.
 from __future__ import annotations
 
 import hashlib
-import json
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Iterable, Sequence

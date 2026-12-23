@@ -546,6 +546,29 @@ def task_guidance(intent: str) -> str:
     }.get(intent, "Answer directly using only the evidence. If not found, say so.")
 
 
+def _is_morphological_variant(word: str, candidate: str) -> bool:
+    """Return True when ``word`` and ``candidate`` differ only by a common inflectional suffix."""
+    if not word or not candidate or word == candidate:
+        return False
+    a, b = (word, candidate) if len(word) <= len(candidate) else (candidate, word)
+    if b.startswith(a):
+        suffix = b[len(a):]
+        # Words ending in "s" form plurals with "-es", not "-s"; a trailing
+        # doubled "s" (e.g. "proces" -> "process") is a spelling typo.
+        if suffix == "s" and a.endswith("s"):
+            return False
+        if suffix in ("s", "es", "d", "ed", "ing", "er", "ers", "ly"):
+            return True
+    # Consonant/e-drop pairs like "analyze"/"analyzed" or "compare"/"comparing"
+    if len(a) >= 4 and a.endswith("e") and b.startswith(a[:-1]):
+        suffix = b[len(a) - 1:]
+        if suffix in ("ed", "ing", "er", "ers", "s"):
+            return True
+    if len(a) >= 4 and a.endswith("y") and b == a[:-1] + "ies":
+        return True
+    return False
+
+
 def correct_query_from_vocabulary(
     question: str,
     vocabulary: list[str],
@@ -623,6 +646,10 @@ def correct_query_from_vocabulary(
         # (e.g. "topics" -> "tics" where length diff is 2 on a 6-letter word).
         max_allowed_len_diff = 2 if len(low) >= 5 else 1
         if abs(len(low) - len(candidate)) > max_allowed_len_diff:
+            return token
+        # Never treat a valid morphological variant (e.g. compare/compared,
+        # explain/explained, describe/described, analyze/analyzed) as a typo.
+        if _is_morphological_variant(low, candidate):
             return token
         # If the two best candidates are too close in spelling distance, avoid a
         # speculative replacement. This is deliberately conservative. A shorter

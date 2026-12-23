@@ -2,18 +2,11 @@
 from decimal import Decimal, InvalidOperation
 import re
 
-from app.rag.citations import validate_citation_references, realign_numeric_citations, _sentences
+from app.rag.citations import validate_citation_references, _sentences
 from app.rag.numeric_utils import (
-    HEADER_SCALE_RE,
-    UNIT_MULTIPLIERS,
-    _ABBREV_UNITS,
-    _DATE_SPAN_RE,
-    _add_scaled_evidence_values,
-    _add_word_numbers,
     _canonical_numeric,
     _claim_number_unit,
     _claim_scaled_match,
-    _scale_headers,
     extract_passage_numeric_sets,
     strip_non_claim_numeric_labels,
 )
